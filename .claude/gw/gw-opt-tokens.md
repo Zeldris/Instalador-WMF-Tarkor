@@ -147,3 +147,12 @@ antes de la `/retro`; todo en español, y solo lo que confirme la usuaria entra 
   (71 % de la entrada), 34 compactaciones en la sesión (bucle por el arranque fijo); un `Explore` haiku con 483k de
   entrada y un `gw-reviewer` (arranque 23k). Acordado: desactivar conectores sin uso, otros repos con `gw-worker` y
   mirar el lock del check antes de dar un push por colgado.
+
+- **`pending.md` por tramos** (opt-tokens de `INS-68`): `grep -n "<id>" docs/records/pending.md` o `sed -n` del
+  tramo, no el archivo entero; leído 9 veces en `INS-68`, arrastró ~374k.
+- **Conectores que no se usan, apagados** (opt-tokens de `INS-68`): el arranque fijo (prompt, herramientas, MCP) fue
+  el 87 % de la entrada (~95k por llamada); Claude Docs y lo que no use el proyecto se apagan en `/context` o en los
+  ajustes del entorno (lo hace la usuaria). Es la única palanca sobre esa parte.
+- **CI de cada subida** (opt-tokens de `INS-68`): el e2e estuvo en rojo ~10 commits sin verse y encontrarlo costó
+  ~2,7 M; mientras el flujo no lo enseñe solo (propuesta a Galivelop-workflow en la retro de `INS-68`),
+  `python3 .claude/gw/scripts/ci-status.py` tras cada push, no solo al cerrar bloque.
