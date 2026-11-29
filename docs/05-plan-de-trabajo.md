@@ -116,6 +116,7 @@ Cierra con el release publicado: instaladores y `SHA256SUMS`, firma y actualizad
 | INS-11 | Firma de código en Windows. Incluye la prop. 10: decidir firma y actualizador | pendiente |
 | INS-41 | Integrar el build del juego (frontend, backend en bytecode, plantilla) en la app de Tauri. Pendiente: variante «El motor del juego se ha detenido» (`11`) cuando `MotorDetenido` diga qué proceso es | pendiente |
 | INS-46 | Workflow de GitHub Actions que publica releases con instaladores y `SHA256SUMS` (`release.yml` pasa a llevar binarios) | pendiente |
+| INS-69 | Barrido de `tools/qa/e2e.sh` y del job e2e de `app.yml` (retro de `INS-68`): correr la variante `E2E_ESPERA_ERROR_RED=1`, no compilar en cada ejecución, reutilizar el binario en vez de llamar dos veces a `e2e.sh` (vite y cargo-about repetidos) y quitar la comprobación tautológica de «Esperando conexión» en `rendimiento.e2e.mjs` | pendiente |
 | INS-12 | Licencia del juego (propuesta: todos los derechos reservados) y de este repo. Hecha la del repo (2026-11-05): MIT, `LICENSE` y `license` en `package.json` y `Cargo.toml` (`08`). Falta la del juego | pendiente |
 | INS-15 | Confirmar licencias de modelos e imágenes. Revisada la de `llama3.1:8b` (2026-11-11, `08`); hecha la pantalla «Licencias y avisos» del instalador (2026-11-11, `11`). Falta: la misma pantalla en el juego, las licencias de las imágenes y comprobar las de los modelos al publicar | pendiente |
 
