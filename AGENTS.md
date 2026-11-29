@@ -163,8 +163,8 @@ Instalador de escritorio de Tarkor (Tauri v2, Windows y Linux). El flujo viene d
 - **Diseño:** una ronda de diseño (una pantalla del asistente, un perfil, cómo se descarga o se actualiza algo) se
   contrasta con Steam, itch.io, Heroic, el asistente de LM Studio y el instalador de Ollama, citando de cuál sale cada
   propuesta. Lo decidido va a su documento de `docs/` y, si es una tarea, al plan.
-- **E2E:** las pruebas de punta a punta del asistente (`app/e2e`, tauri-driver con xvfb) se corren al tocar pantallas
-  o el arranque de procesos.
+- **E2E:** las pruebas de punta a punta del asistente (`app/e2e`, tauri-driver con xvfb) se corren al tocar pantallas,
+  el arranque de procesos o lo que enseña una pantalla (textos, unidades, formatos), aunque cambie en el núcleo.
 - Lo que dependa del equipo de la usuaria (la Steam Deck, un Windows limpio) se apunta en el plan como pendiente de
   `INS-8` o de la fase 5.
 - En cadenas de órdenes con `&&`, un recuento que puede dar cero va con `|| true` (`grep -c … || true`): si no, corta

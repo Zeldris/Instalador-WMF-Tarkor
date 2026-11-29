@@ -55,6 +55,10 @@ export function useEsperaRed(esperas: readonly number[] = ESPERAS_RED_S): Espera
     setReintentoEn(null)
   }, [parar])
   const progreso = useCallback((pieza: string, hecho: number) => {
+    // Sin bytes (el manifiesto, antes de cada intento) no dice nada: ni progreso ni un reinicio.
+    if (hecho <= 0) return false
+    // Solo cuenta lo que pasa del máximo ya visto: tras un corte, Ollama vuelve a informar desde la primera capa
+    // (menos que el total anterior), y eso no es progreso ni debe vaciar el máximo (la espera no crecería nunca).
     if (hecho <= (maxHecho.current.get(pieza) ?? 0)) return false
     maxHecho.current.set(pieza, hecho)
     fallos.current = 0

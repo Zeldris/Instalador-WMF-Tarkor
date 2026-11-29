@@ -94,6 +94,7 @@ Cierra con el E2E en el CI, dependencias vigiladas y el código del núcleo sin 
 | INS-63 | E2E (`app/e2e`) en el CI (prop. 4) | hecho (2026-11-15; job e2e en app.yml (tauri-driver bajo xvfb), con la variante del error de red sobre un registro bloqueado falso; verde en el CI de 7d794cd) |
 | INS-64 | Dependabot más `cargo audit` y `npm audit` (prop. 5) | hecho (2026-11-15; dependabot.yml (npm, cargo, acciones), job auditoria con cargo audit y npm audit; 12 avisos de RustSec arreglados, zip 9 y ruzstd 0.9; la extracción de zip 9 en Windows, por ver en el CI y en INS-8) |
 | INS-65 | Ayudante de mutex sin pánico, partir `lib.rs` y no tragar errores (`carpetas.rs`, `App.tsx:38`) (prop. 6) | hecho (2026-11-15; lib.rs (1131 líneas) partido en 7 módulos sin cambiar comandos ni eventos; trait Bloquear sustituye los 15 lock().unwrap(); carpetas.rs avisa de los restos si falla la limpieza; los catch silenciados del frontal registran el fallo) |
+| INS-68 | Pendientes leves de las revisiones del instalador (bitácora, puntos 3–9, 18–20 y 22): frontal (`modelosDe`, «Probar un perfil más ligero», «Copiado», la barra), errores y unidades del núcleo (`clasificar`, GB, `ErrorIa`, `leer_final`, `mensaje_error`) y concurrencia del motor (`cambiar_perfil`, `Turno`, `version()`) | hecho (2026-11-25; pendientes leves del frontal, errores y unidades del núcleo (todo GB sale de ollama::gb, también la línea de uso) y concurrencia del motor; los que quedan siguen en pending.md) |
 
 ## `0.5` «Marca»
 
@@ -115,6 +116,7 @@ Cierra con el release publicado: instaladores y `SHA256SUMS`, firma y actualizad
 | INS-11 | Firma de código en Windows. Incluye la prop. 10: decidir firma y actualizador | pendiente |
 | INS-41 | Integrar el build del juego (frontend, backend en bytecode, plantilla) en la app de Tauri. Pendiente: variante «El motor del juego se ha detenido» (`11`) cuando `MotorDetenido` diga qué proceso es | pendiente |
 | INS-46 | Workflow de GitHub Actions que publica releases con instaladores y `SHA256SUMS` (`release.yml` pasa a llevar binarios) | pendiente |
+| INS-69 | Barrido de `tools/qa/e2e.sh` y del job e2e de `app.yml` (retro de `INS-68`): correr la variante `E2E_ESPERA_ERROR_RED=1`, no compilar en cada ejecución, reutilizar el binario en vez de llamar dos veces a `e2e.sh` (vite y cargo-about repetidos) y quitar la comprobación tautológica de «Esperando conexión» en `rendimiento.e2e.mjs` | pendiente |
 | INS-12 | Licencia del juego (propuesta: todos los derechos reservados) y de este repo. Hecha la del repo (2026-11-05): MIT, `LICENSE` y `license` en `package.json` y `Cargo.toml` (`08`). Falta la del juego | pendiente |
 | INS-15 | Confirmar licencias de modelos e imágenes. Revisada la de `llama3.1:8b` (2026-11-11, `08`); hecha la pantalla «Licencias y avisos» del instalador (2026-11-11, `11`). Falta: la misma pantalla en el juego, las licencias de las imágenes y comprobar las de los modelos al publicar | pendiente |
 

@@ -56,9 +56,13 @@ fn clasificar(e: &str) -> Clase {
     } else if m.contains("forbidden") || contiene_numero(&m, "403") || m.contains("proxy") || m.contains("certificate")
     {
         Clase::RedBloqueada
-    } else if ["dial tcp", "no such host", "connection", "timeout", "unreachable", "max retries exceeded"]
-        .iter()
-        .any(|p| m.contains(p))
+    } else if es_corte_local(&m) {
+        // El motor local (runner) cerró la conexión: no es internet, y esperar la red no lo arregla.
+        Clase::Otro
+    } else if contiene_palabra(&m, "eof")
+        || ["dial tcp", "no such host", "connection", "timeout", "unreachable", "max retries exceeded"]
+            .iter()
+            .any(|p| m.contains(p))
     {
         Clase::SinRed
     } else if m.contains("no space") {
@@ -66,6 +70,13 @@ fn clasificar(e: &str) -> Clase {
     } else {
         Clase::Otro
     }
+}
+
+/// Corte de conexión («forcibly closed» o `EOF`) entre este equipo y él mismo (127.0.0.1, localhost, ::1): lo
+/// ha cerrado el runner del motor, no la red.
+fn es_corte_local(m: &str) -> bool {
+    let corte = m.contains("forcibly closed") || contiene_palabra(m, "eof");
+    corte && ["127.0.0.1", "localhost", "[::1]"].iter().any(|l| m.contains(l))
 }
 
 /// `p` aparece como palabra suelta: sin letras, dígitos ni `_` pegados («oom» sí, «room» o «bloom» no).
@@ -144,6 +155,13 @@ pub struct Cargado {
 }
 
 const MB: u64 = 1024 * 1024;
+const GB: u64 = 1024 * MB;
+
+/// Bytes en «GB» como los muestra todo el instalador: binarios (1024³, lo que llama GB el explorador de
+/// archivos de Windows). Los textos «GB» salen de aquí, no de otra división.
+pub fn gb(bytes: u64) -> f64 {
+    bytes as f64 / GB as f64
+}
 
 /// Dónde corre la IA ahora mismo, con todos los modelos cargados juntos (docs/11, «Dónde corre la IA»).
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -153,6 +171,8 @@ pub struct Uso {
     /// no hay nada cargado.
     pub porcentaje_gpu: Option<u8>,
     pub memoria_mb: u64,
+    /// La misma memoria en GB con [`gb`] y dos decimales: la línea de uso no divide por su cuenta.
+    pub memoria_gb: f64,
 }
 
 /// Resume `/api/ps`: porcentaje en la gráfica = suma de `size_vram` / suma de `size`.
@@ -162,6 +182,7 @@ pub fn resumen_uso(cargados: &[Cargado]) -> Uso {
     Uso {
         porcentaje_gpu: (total > 0).then(|| (vram as f64 / total as f64 * 100.0).round().clamp(0.0, 100.0) as u8),
         memoria_mb: total / MB,
+        memoria_gb: (gb(total) * 100.0).round() / 100.0,
     }
 }
 
@@ -551,6 +572,14 @@ mod tests {
         }
         assert!(!o("write /x: no space left on device / no room left").es_de_red());
         assert_eq!(clasificar("no room left"), Clase::Otro);
+        assert_eq!(clasificar("unexpected EOF"), Clase::SinRed);
+        assert_eq!(clasificar("Get \"https://registry.ollama.ai/x\": EOF"), Clase::SinRed);
+        assert_eq!(clasificar("geometry of the leofric"), Clase::Otro);
+        let local = "Post \"http://127.0.0.1:5001/completion\": read tcp 127.0.0.1:5002->127.0.0.1:5001: wsarecv: An existing connection was forcibly closed by the remote host.";
+        assert_eq!(clasificar(local), Clase::Otro);
+        assert_eq!(clasificar("Post \"http://localhost:5001/x\": EOF"), Clase::Otro);
+        let remoto = "read tcp 192.168.1.5:5002->104.21.0.1:443: wsarecv: An existing connection was forcibly closed by the remote host.";
+        assert_eq!(clasificar(remoto), Clase::SinRed);
         for m in ["runner killed by OOM", "oom-killer", "llama runner: oom.", "out of memory", "not enough memory"] {
             assert!(o(m).sin_memoria(), "{m}");
         }
@@ -597,7 +626,7 @@ mod tests {
                 vram_bytes: 3_145_728_000
             }]
         );
-        assert_eq!(resumen_uso(&ps), Uso { porcentaje_gpu: Some(75), memoria_mb: 4000 });
+        assert_eq!(resumen_uso(&ps), Uso { porcentaje_gpu: Some(75), memoria_mb: 4000, memoria_gb: 3.91 });
     }
 
     fn cargado(tamano_bytes: u64, vram_bytes: u64) -> Cargado {
@@ -606,7 +635,7 @@ mod tests {
 
     #[test]
     fn resumen_sin_nada_cargado_no_da_porcentaje() {
-        assert_eq!(resumen_uso(&[]), Uso { porcentaje_gpu: None, memoria_mb: 0 });
+        assert_eq!(resumen_uso(&[]), Uso { porcentaje_gpu: None, memoria_mb: 0, memoria_gb: 0.0 });
         // Un modelo de tamaño 0 (respuesta rara) tampoco: no se divide entre cero.
         assert_eq!(resumen_uso(&[cargado(0, 0)]).porcentaje_gpu, None);
     }
@@ -615,7 +644,7 @@ mod tests {
     fn resumen_pesa_por_tamano_y_no_por_porcentaje() {
         // 100 % de un modelo de 1 MB y 0 % de uno de 3 MB: 25 % en total, no la media (50 %).
         let u = resumen_uso(&[cargado(MB, MB), cargado(3 * MB, 0)]);
-        assert_eq!(u, Uso { porcentaje_gpu: Some(25), memoria_mb: 4 });
+        assert_eq!(u, Uso { porcentaje_gpu: Some(25), memoria_mb: 4, memoria_gb: 0.0 });
         // Redondeo: 2/3 = 66,7 -> 67; y la VRAM nunca cuenta más que el tamaño.
         assert_eq!(resumen_uso(&[cargado(3 * MB, 2 * MB)]).porcentaje_gpu, Some(67));
         assert_eq!(resumen_uso(&[cargado(MB, 5 * MB)]).porcentaje_gpu, Some(100));
@@ -628,6 +657,13 @@ mod tests {
             c.modelos_con_tamano().unwrap(),
             [("qwen2.5:7b".to_string(), 4_700_000_000), ("nomic-embed-text:latest".to_string(), 274_000_000)]
         );
+    }
+
+    #[test]
+    fn gb_es_binario() {
+        assert_eq!(gb(GB), 1.0);
+        assert_eq!(gb(3 * GB / 2), 1.5);
+        assert_ne!(gb(1_000_000_000), 1.0);
     }
 
     #[test]
