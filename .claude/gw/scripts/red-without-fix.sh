@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# galivelop-workflow v0.9.0
+# galivelop-workflow v0.10.1
 # Checks that a new test FAILS without the fix it covers (a test that passes either way proves nothing).
 # With the fix still uncommitted: it copies the fix files aside (no git stash), puts back their HEAD version, runs the test command (it must fail), restores them and
 # runs it again (it must pass).
@@ -24,6 +24,9 @@
 #   --reject-compile-red  a compile/load red exits 1 (unless --fails-with is given, whose regex then decides).
 #   --compile-re REGEX    replaces the list of load-failure messages (redWithoutFix.compileRegex of .claude/gw.json, else the
 #                         built-in one; for a runner it does not know). redWithoutFix.testRegex does the same for test code.
+#   A fix file is test code by its PATH first (redWithoutFix.testPathRegex: tests/, test_x.py, x_test.go, x.spec.ts...);
+#   only a file whose path does not say so is searched for anchored test markers (testRegex), so prose or a docstring
+#   that mentions "test" in a source file no longer refuses it.
 # Make the command run exactly the new test (by its exact name): a filter that matches nothing may "pass" without
 # running it. Without --fix-at every fix file must have uncommitted changes (a new, untracked file counts).
 # The test must NOT be uncommitted in a fix file: reverting the fix would take the test with it and the check could not
@@ -64,13 +67,23 @@ cmd="$1"; shift
 root="$(unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE; git -C "$here" rev-parse --show-toplevel 2>/dev/null)" || {
   echo "red-without-fix: $here is not inside a git repository; reinstall the workflow: /gw-update" >&2; exit 2; }
 cd "$root" || exit 2
+# Fix files relative to the repo: testPathRegex must not see the checkout's own path (/home/me/test/proj matches
+# `(^|/)tests?/`), and `git show HEAD:<file>` takes no absolute path.
+n=$#
+while [ "$n" -gt 0 ]; do
+  f="$1"; shift; n=$((n - 1))
+  case "$f" in "$root"/*) f="${f#"$root"/}" ;; esac
+  set -- "$@" "$f"
+done
 if [ -z "$compile_re" ]; then
   compile_re="$(python3 "$here/config.py" --root "$root" get redWithoutFix.compileRegex)" || {
     echo "red-without-fix: cannot read redWithoutFix.compileRegex; fix .claude/gw.json: python3 $here/config.py --root $root validate" >&2; exit 2; }
 fi
 test_re="$(python3 "$here/config.py" --root "$root" get redWithoutFix.testRegex)" || {
   echo "red-without-fix: cannot read redWithoutFix.testRegex; fix .claude/gw.json: python3 $here/config.py --root $root validate" >&2; exit 2; }
-for re in "$pattern" "$one" "$compile_re" "$test_re"; do  # an invalid regex would make grep print nothing and the check pass: refuse it now
+path_re="$(python3 "$here/config.py" --root "$root" get redWithoutFix.testPathRegex)" || {
+  echo "red-without-fix: cannot read redWithoutFix.testPathRegex; fix .claude/gw.json: python3 $here/config.py --root $root validate" >&2; exit 2; }
+for re in "$pattern" "$one" "$compile_re" "$test_re" "$path_re"; do  # an invalid regex would make grep print nothing and the check pass: refuse it now
   [ -n "$re" ] || continue
   printf '\n' | grep -Eq -- "$re" 2>/dev/null
   [ $? -ne 2 ] || { echo "red-without-fix: /$re/ is not a valid extended regex (grep -E); fix it (a regex of redWithoutFix in .claude/gw.json, or the flag) and rerun: $usage" >&2; exit 2; }
@@ -111,12 +124,19 @@ enclosing() {  # <file>; line numbers on stdin -> the lines above each one that 
 }
 kindchg="uncommitted"
 [ -z "$fixat" ] || kindchg="committed"
+tail_lines="$(python3 "$here/config.py" --root "$root" get checkTailLines)" || {  # E30: lines of a failed log it shows
+  echo "red-without-fix: cannot read checkTailLines; fix .claude/gw.json: python3 $here/config.py --root $root validate" >&2; exit 2; }
+case "$tail_lines" in ''|*[!0-9]*|0) echo "red-without-fix: checkTailLines is not a whole number above 0 ('$tail_lines'); fix .claude/gw.json: python3 $here/config.py --root $root validate" >&2; exit 2 ;; esac
 # Text and data files (nonTestExtensions of .claude/gw.json) hold no test code: prose such as "improve it (URL)" would
 # match `it(`. The extension is what follows the last dot of the file name, compared in lower case; a name without a
 # dot (Makefile) or with only a leading one (.env) has none and is always searched.
 skipexts="$(python3 "$here/config.py" --root "$root" get nonTestExtensions)" || {
   echo "red-without-fix: cannot read nonTestExtensions; fix .claude/gw.json: python3 $here/config.py --root $root validate" >&2; exit 2; }
 for f in "$@"; do
+  # A path that says "test" decides on its own (redWithoutFix.testPathRegex), whatever the extension: no reading of content.
+  if printf '%s\n' "$f" | grep -Eq -- "$path_re"; then
+    echo "red-without-fix: $f is a test file by its path (redWithoutFix.testPathRegex), so it has $kindchg changes that touch test code; reverting the fix would remove that test too. Name only the fix files (not test files): bash $0 \"$cmd\" <fix-file>..." >&2; exit 2
+  fi
   base="${f##*/}"; ext=""
   case "${base#.}" in *.*) ext="$(printf '%s' "${base##*.}" | tr '[:upper:]' '[:lower:]')" ;; esac
   case "$ext" in *[!a-z0-9]*) ext="" ;; esac  # the schema allows only [a-z0-9]: anything else (a newline would split the grep patterns) is never skipped
@@ -231,7 +251,7 @@ with=$?
 
 echo "red-without-fix: without the fix: exit $without; with the fix: exit $with"
 if [ "$with" -ne 0 ]; then
-  tail -n 20 "$out/with.log" >&2
+  tail -n "$tail_lines" "$out/with.log" >&2
   echo "red-without-fix: the test does not pass with the fix (or the command is wrong); run it: $cmd" >&2; exit 1
 fi
 if [ "$without" -eq 0 ]; then
@@ -246,18 +266,18 @@ if [ "$kind" = "compile/load" ]; then
   printf '%s\n' "$hitline" | sed 's/^/red-without-fix:   matched: /'
 fi
 if [ -z "$pattern" ] && [ "$kind" = "compile/load" ] && [ -n "$reject_compile" ]; then
-  tail -n 20 "$out/without.log" >&2
+  tail -n "$tail_lines" "$out/without.log" >&2
   echo "red-without-fix: it fails without the fix only because the test cannot load (compile/import/collection error), which says nothing about the assertion; make the test load and fail on its assertion, or pass --fails-with REGEX, then rerun: bash $0 \"$cmd\" $*" >&2; exit 1
 fi
 if [ -n "$pattern" ] && ! grep -Eq -- "$pattern" "$out/without.log"; then
-  tail -n 20 "$out/without.log" >&2
+  tail -n "$tail_lines" "$out/without.log" >&2
   echo "red-without-fix: it fails without the fix but not with /$pattern/, maybe for another reason; check the output above and rerun" >&2; exit 1
 fi
 if [ -n "$one" ]; then
   ran="$(grep -Ec -- "$one" "$out/with.log")"
   case "$ran" in '' | *[!0-9]*) echo "red-without-fix: cannot count the lines matching /$one/; check the regex and rerun: $usage" >&2; exit 2 ;; esac
   if [ "$ran" -ne 1 ]; then
-    tail -n 20 "$out/with.log" >&2
+    tail -n "$tail_lines" "$out/with.log" >&2
     echo "red-without-fix: $ran lines match /$one/ in the run with the fix, expected exactly 1 (the new test); narrow the command's test filter so it runs only that test, then rerun" >&2; exit 1
   fi
 fi

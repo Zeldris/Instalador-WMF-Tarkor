@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# galivelop-workflow v0.9.0
+# galivelop-workflow v0.10.1
 # Merges a subagent's branch into the current one (merge, never rebase: branches are pushed), runs the config's
 # `check` commands and the related tests (`relatedTests`) on the result and, if they pass, cleans up the subagent's
 # worktree and branch.
@@ -70,6 +70,10 @@ cd "$root" || exit 2
 config="$here/config.py"
 protected="$(python3 "$config" --root "$root" get protectedBranch)" || {
   echo "merge-branch: cannot read protectedBranch; fix the config: python3 $config --root $root validate" >&2; exit 2; }
+# E30: how many lines of a failed log it shows (checkTailLines, as check.sh does)
+tail_lines="$(python3 "$config" --root "$root" get checkTailLines 2>/dev/null)"
+case "$tail_lines" in ''|*[!0-9]*|0) tail_lines="$(python3 "$config" default checkTailLines 2>/dev/null)" ;; esac
+case "$tail_lines" in ''|*[!0-9]*|0) echo "merge-branch: cannot read checkTailLines or its default; fix the config: python3 $config --root $root validate" >&2; exit 2 ;; esac
 logs="$(mktemp -d "${TMPDIR:-/tmp}/gw-merge-branch.XXXXXX")" || { echo "merge-branch: cannot create a temp dir; free space and retry" >&2; exit 2; }
 trap 'rm -rf "$logs"' EXIT
 
@@ -285,7 +289,7 @@ EOF_CONFLICTS
   else
     [ -z "$defer_check" ] || open_wave
     echo "merge-branch: CONFLICT (the merge stays open; resolve it and commit, or abort with: git merge --abort):"
-    printf '%s\n' "${conflicts:-$(tail -n 5 "$logs/merge.log")}" | sed 's/^/  /'
+    printf '%s\n' "${conflicts:-$(tail -n "$tail_lines" "$logs/merge.log")}" | sed 's/^/  /'
   fi
   exit 1
 fi
@@ -336,7 +340,7 @@ else
       echo "merge-branch: $check_line" >&2
     else  # check.sh stopped before running anything (no CHECK line): its own message says why
       cat "$logs/check.err" >&2
-      tail -n 5 "$logs/check.out" >&2
+      tail -n "$tail_lines" "$logs/check.out" >&2
     fi
     echo "merge-branch: the check did not pass. $done_note" >&2
     [ -z "$check_log" ] || echo "merge-branch: full log: $check_log" >&2
@@ -371,7 +375,7 @@ else
     if bash "$here/related-tests.sh" "$logs/changed" > "$logs/related.log" 2>&1 < /dev/null; then
       if [ -n "$wave_base" ]; then echo "merge-branch: related tests OK (whole wave since ${wave_base:0:7})"; else echo "merge-branch: related tests OK"; fi
     else
-      tail -n 20 "$logs/related.log" >&2
+      tail -n "$tail_lines" "$logs/related.log" >&2
       echo "merge-branch: RELATED TESTS FAILED. $done_note" >&2
       echo "merge-branch: fix it and commit$undo" >&2
       echo "merge-branch: rerun them with: $rerun" >&2

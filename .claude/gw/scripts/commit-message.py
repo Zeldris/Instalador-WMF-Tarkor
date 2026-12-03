@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# galivelop-workflow v0.9.0
+# galivelop-workflow v0.10.1
 """The commit message rules of the commit-msg hook that need more than grep (D11, D12, D15).
 
   python3 commit-message.py [--root PATH] MSGFILE
@@ -47,7 +47,12 @@ message has none, also in a merge, so the commit stays recognisable on any branc
 
 A warning, never a refusal (E60): with commitRefs or commitNext, a message that names review fixes (a word or phrase
 of metrics.quality.findingsWords, whole words, any case; [] = off) without a `Findings:` trailer gets one line on
-stderr asking for it (metrics.py quality and the block review of change-size.py count from that trailer).
+stderr asking for it (metrics.py quality and the block review of change-size.py count from that trailer). B62: not
+when the review is already closed, that is, when the open block of change-size.py is empty: walking the branch (HEAD,
+not `origin/<protectedBranch>`, merges read but skipped as in change-size.py), a commit with `Findings:` comes before
+any non-merge commit without it (adding it again would count those findings twice). No such commit (no review closed
+yet, a shallow clone that ends first), no `origin/<protectedBranch>` nor `<protectedBranch>` or a git error: the
+warning stays.
 
 A warning, never a refusal (D108): when the commit closes a phase or version and the session passed its compaction
 budget, one line on stderr asks for /clear (a long context is almost all the spend; the log is enough to resume).
@@ -236,16 +241,48 @@ def check_measured(config, message, found, msgfile):
         lines = [l for l in message.splitlines() if re.match(rf"{re.escape(key)}[ \t]*:[ \t]*\d+[ \t]*$", l, re.IGNORECASE)]
         kept = [k for k, _ in found if k.lower() == key]
         if len(lines) > len(kept):
+            loose = [l.strip() for l in lines]
+            block = [f"{k}: {v}" for k, v in found]
+            extra = [l for l in loose if l not in block]
+            nxt = {w.lower() for w in NEXT_TRAILERS.values()}  # the commitNext word of any language
+            at = next((i for i, (k, _) in enumerate(found) if k.lower() in nxt), len(block))  # E121: the next step stays last
+            block[at:at] = extra
             raise Reject(f"a `{word}:` line is outside the trailer block, where change-size.py and metrics.py "
                          f"do not read it (it would be lost silently)\n"
-                         f"commit-msg: move the `{word}: <n>` line to the last paragraph, next to `Refs:`, and commit "
-                         f"again: git commit -e -F {msgfile}")
+                         f"commit-msg: move the `{word}: <n>` line to the last paragraph, next to `Refs:`; the final "
+                         f"trailer block should be:\n  " + "\n  ".join(block) + f"\nand commit again: git commit -e -F {msgfile}")
 
 
 NEGATION = re.compile(r"(?<!\w)(?:sin|ningún|ninguno|no|without|zero|0)\s+$", re.IGNORECASE)  # "sin hallazgos"
 
 
-def findings_warning(config, message, found):
+def review_just_closed(root, config, key):
+    """B62: whether the open review block (change-size.py block: the branch commits after the newest one carrying the
+    `key` trailer, merges skipped) is empty, so this commit comes right after the review's fix commits. False when no
+    commit carries it, without the protected branch, on a git error or in a shallow clone that ends first (the warning then stays)."""
+    branch = config.get("protectedBranch") or "main"
+    stop = []
+    for ref in (f"refs/remotes/origin/{branch}", f"refs/heads/{branch}"):
+        if git(root, "rev-parse", "-q", "--verify", ref + "^{commit}").returncode == 0:
+            stop = ["^" + ref]
+            break
+    if not stop:  # like change-size.py block(): no protected branch, no block, and an old close must not count
+        return False
+    r = git(root, "log", "-z", f"--format=%P%x02%(trailers:key={key},valueonly,separator=%x2C)", "HEAD", *stop, "--")
+    if r.returncode != 0:
+        return False
+    for token in r.stdout.split("\0"):
+        parents, sep, trailer = token.strip("\n").partition("\x02")
+        if not sep:
+            continue
+        if trailer.strip():
+            return True
+        if len(parents.split()) <= 1:
+            return False
+    return False
+
+
+def findings_warning(config, message, found, root=None):
     """E60: the warning line when the message speaks of review fixes (a word or phrase of
     metrics.quality.findingsWords, whole words, any case) and the trailer block has no findingsTrailer, or None. Without
     it metrics.py quality misses the fixes and the next block review starts from the wrong commit."""
@@ -258,6 +295,8 @@ def findings_warning(config, message, found):
     for phrase in quality["findingsWords"]:
         pattern = r"(?<!\w)" + r"\s+".join(re.escape(p) for p in phrase.split()) + r"(?!\w)"
         if any(not NEGATION.search(text[:m.start()]) for m in re.finditer(pattern, text, re.IGNORECASE)):
+            if root is not None and review_just_closed(root, config, word):
+                return None
             return (f"commit-msg: WARNING: the message speaks of review fixes (\"{phrase}\") and has no `{word}:` "
                     f"trailer, so metrics.py quality misses them and the next block review starts too early; if it "
                     f"closes a review, add `{word}: <accepted findings>` next to `Refs:`: git commit --amend")
@@ -608,7 +647,7 @@ def run(root, msgfile):
     if not merging and tasks:
         check_task_record(root, config, message, found, msgfile)
     if not merging and (refs or nxt):
-        warning = findings_warning(config, message, found)
+        warning = findings_warning(config, message, found, root)
         if warning:
             print(warning, file=sys.stderr)
     if not merging:

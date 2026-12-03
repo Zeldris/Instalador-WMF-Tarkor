@@ -5,7 +5,7 @@ disable-model-invocation: true
 license: MIT
 compatibility: Claude Code or any Agent Skills agent; git and python3 3.8+; the Galivelop-workflow repo cloned or added to the session
 metadata:
-  version: "0.9.0"
+  version: "0.10.1"
   source: "Galivelop workshop"
 ---
 
@@ -22,12 +22,21 @@ The project's installed copy of this skill is the old version. Once `<workflow>`
 
 ## 1. Compare versions
 
-`<workflow>` is the clone of `Galivelop-workflow` (a sibling `../Galivelop-workflow`, or attached to the session;
-else ask the user). Read it, never edit it. Bring it to the latest
+Before anything else, check the project's branch against the protected branch:
+`git fetch origin && git rev-list --count HEAD..origin/<protectedBranch>`. Not 0: stop and offer the user
+`python3 .claude/gw/scripts/merge-main.py` (it commits the ledger first, then merges) or a new branch from the protected
+one. A new branch plus the merge of the old one collides with the ledger left uncommitted, so commit it first with
+`merge-main.py` or set it aside: `git stash push -- <ledger>` (the `metrics.ledger` path of `.claude/gw.json`) before
+`git switch -c <update-branch> origin/<protectedBranch>`, and `git stash pop` on it.
+
+`<workflow>` is the clone of `Galivelop-workflow`: the first folder that `python3 .claude/gw/scripts/config.py get workflowClone`
+and `workflowCloneAlso` give that exists (a sibling `../Galivelop-workflow`, or the cloud's `/home/user/<owner>/<repo>`,
+letter case ignored), or the one attached to the session; else ask the user. Read it, never edit it. Bring it to the latest
 published tag, not to the tip of whatever branch the clone follows (a single-branch clone of an old branch has neither
-`main` nor the tags): `git -C <workflow> ls-remote --tags --refs --sort=-v:refname origin` (the first line is the
-latest `vX.Y.Z`), then `git -C <workflow> fetch origin tag vX.Y.Z` and `git -C <workflow> checkout vX.Y.Z`. No tags
-listed (or `origin` unreachable): stop and tell the user the workflow has no published version to update to; do not
+`main` nor the tags): `git -C <workflow> fetch origin --tags --prune --prune-tags --force` (a stale or moved tag in the
+clone would otherwise win), then `git -C <workflow> tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname` (the first
+line is the latest `vX.Y.Z`) and `git -C <workflow> checkout vX.Y.Z`. No tags listed (or `origin` unreachable): stop and
+tell the user the workflow has no published version to update to; do not
 fall back to `pull`.
 
 - Project version: `version` in `.claude/gw.json`.
@@ -54,6 +63,9 @@ an older `schemaVersion` (its reason lists each migration, `schemaVersion N → 
 and template updates, plus the
 user's personal notes (`~/.claude/gw/notas/`, see `docs/en/config.md`) it would create (`personal note`) or that differ
 from the project's copy. Summarise it for the user with the CHANGELOG entries between X and Y (`### ES` or `### EN` per the user's language).
+
+Before recommending to exclude or turn something off, check that the key exists (`python3 .claude/gw/scripts/config.py get
+<key>`, or grep `<workflow>/scripts/config.py` and `apply.py`); never recommend a key that is not there.
 
 A `decide` line (both forms) is a key the project's `.claude/gw.json` does not write whose default creates files
 outside `.claude/` (e.g. `agentsSkillsDir` and its `.agents/skills/` copies). Before `--update`, put it to the user
@@ -106,8 +118,9 @@ user from the tables and opens a file only for a row in doubt.
    only what they accept. Nothing personal ever goes into the workflow repo; `--no-personal-notes` skips them.
 5. Every `WARNING: <file>:<line> uses the old name X; replace it with Y` line is a path or name of the workflow that
    a file of the project still cites under its pre-0.5 name. Show the list to the user and rename each use (or tell
-   them which ones you left and why) before closing; `--check` exit 0 does not cover them. `legacyNames: false`
-   turns the list off.
+   them which ones you left and why) before closing; `--check` exit 0 does not cover them. A name that is also a tool
+   of the project's own outside `.claude/gw/` (a script or folder it defines under that name) is not renamed: leave it
+   and say so. `legacyNames: false` turns the list off.
 6. `apply.py` already set `version` in `.claude/gw.json` (step 4.1); check it says Y once the proposals are reviewed.
 
 ## 5. Check and commit
@@ -117,7 +130,8 @@ user from the tables and opens a file only for a row in doubt.
 2. A `/code-review` of the update branch leaves out the files that are identical copies of the workflow at Y
    (`.claude/gw/`, `.claude/skills/gw-*`, `.githooks/`; `python3 <project>/.claude/gw/scripts/review-scope.py --workflow <workflow>` lists the rest): reviewed upstream, they
    were 89% of the paths of one update. Review the files the project merged by hand and its own files.
-3. Commit with the message `apply.py` suggested and a real `Next:` line (`Siguiente:` in Spanish projects), update
+3. If the project has a current-task mark that is not this update's, clear it first (`python3
+   .claude/gw/scripts/task.py current --clear`): the update commit then is not tied to an unrelated task. Commit with the message `apply.py` suggested and a real `Next:` line (`Siguiente:` in Spanish projects), update
    the log in the same commit, and `git push`; the pre-push runs the check.
 4. Open the PR only after the three phases of the project's `AGENTS.md` (code review, environment, closing), not right
    after the commit. The PR's CI runs the base branch's old `.githooks/pre-commit`: if it rejects text of the workflow

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# galivelop-workflow v0.9.0
+# galivelop-workflow v0.10.1
 """Token ledger (B1/B2): `metrics.py record` appends the tokens the Claude Code transcripts show to a ledger in the repo.
 
 Run as a `Stop` hook (hook JSON on stdin: `session_id`, `transcript_path`, `stop_hook_active`) or by hand
@@ -21,7 +21,8 @@ Idempotent without a cursor file: the tokens already in the ledger are summed pe
 whose transcript total exceeds that sum (per field, the difference). Rerunning without new usage writes nothing; a key
 whose ledger sum is above the transcript (a rotated transcript) is left alone. The write is one append of all new lines.
 
-Configuration (`metrics` in .claude/gw.json): `ledger` (repo-relative path, its folder is created), `record` (false
+Configuration (`metrics` in .claude/gw.json): `ledger` (repo-relative path, its folder is created; a symlink or a path
+that resolves outside the repo is not written, the hook says why, E28), `record` (false
 writes nothing), `reports` (B4, the folder of the written reports) and `prices` (B3): dated tables of USD per million tokens per model. Money is computed when reading
 (`price_of`, `cost_of`; `metrics.py price MODEL [--date D]` prints the price a row of that model and date takes): the
 newest table whose `since` is on or before the row's date, then the model key equal to the row's model or, failing
@@ -75,6 +76,7 @@ the same and prints nothing at all. Project root: config.find_root (never the cu
 Python 3.8+ standard library only.
 """
 import argparse
+import contextlib
 import datetime
 import glob
 import json
@@ -82,6 +84,7 @@ import os
 import posixpath
 import re
 import select
+import stat
 import subprocess
 import sys
 
@@ -91,7 +94,7 @@ sys.path.insert(0, HERE)
 import config  # noqa: E402
 import session_log  # noqa: E402
 
-GIT_TIMEOUT = 30  # seconds per git call; the quality report takes `metrics.gitTimeout` instead (same default)
+GIT_TIMEOUT = 30  # seconds per git call; each command that runs git sets `metrics.gitTimeout` (same default) with git_timeout()
 FIELDS = (("input", "input_tokens"), ("cacheWrite", "cache_creation_input_tokens"),
           ("cacheRead", "cache_read_input_tokens"), ("output", "output_tokens"))
 TOKEN_KEYS = tuple(k for k, _ in FIELDS)
@@ -488,6 +491,17 @@ def alerts(root, cfg, today):
     return out
 
 
+@contextlib.contextmanager
+def git_timeout(cfg):
+    """C8: the git calls inside the block take `metrics.gitTimeout` seconds (the module default outside it)."""
+    global GIT_TIMEOUT
+    saved, GIT_TIMEOUT = GIT_TIMEOUT, config.metrics(cfg)["gitTimeout"]
+    try:
+        yield
+    finally:
+        GIT_TIMEOUT = saved
+
+
 def git(root, *args, ok=(0,)):
     """stdout of git; with `ok` holding more than 0, the exit code (for a git call that answers with it)."""
     try:
@@ -677,12 +691,8 @@ def quality_report(root, cfg, kind, day, write=False):
     settings = config.metrics(cfg)
     name, first, last = period_of(kind, day)
     rows = period_rows(root, settings, first, last)
-    global GIT_TIMEOUT
-    saved, GIT_TIMEOUT = GIT_TIMEOUT, settings["gitTimeout"]  # metrics.gitTimeout, for the git calls of this report
-    try:
+    with git_timeout(cfg):
         commits = history_commits(root)
-    finally:
-        GIT_TIMEOUT = saved
     signals, ignored = commit_signals(commits, first, last, settings["quality"], config.commit_wip_prefix(cfg))
     spend = summarize(rows, settings["prices"])
     if not signals and not rows:
@@ -698,12 +708,62 @@ def quality_report(root, cfg, kind, day, write=False):
     return text, path
 
 
+def ledger_target(root, rel):
+    """E28 (B2): the absolute ledger path the record may append to; MetricsError when it is a symlink or would land
+    (or create folders) outside the repo, so a config or a committed link cannot make the hook write elsewhere."""
+    real_root = os.path.realpath(str(root))
+    fix = (f"set metrics.ledger in .claude/gw.json to a path inside the repo (python3 "
+           f"{os.path.join(HERE, 'config.py')} validate), or turn recording off with metrics.record false")
+    norm = posixpath.normpath(rel.replace("\\", "/"))
+    if norm.startswith(("/", "~")) or norm == ".." or norm.startswith("../") or re.match(r"[A-Za-z]:", norm):
+        raise MetricsError(f"the ledger {rel} is not a repo-relative path, not written; {fix}")
+    path = os.path.join(str(root), *norm.split("/"))
+    if os.path.islink(path):
+        raise MetricsError(f"the ledger {rel} is a symlink (to {os.readlink(path)}), not written; replace it with a "
+                           f"regular file (git rm --cached {rel} && rm {rel}) or {fix}")
+    folder = os.path.dirname(path)
+    while not os.path.lexists(folder):  # the nearest existing folder decides where the missing ones would go
+        up = os.path.dirname(folder)
+        if up == folder:  # a root that does not exist (a drive letter elsewhere): nowhere safe to write
+            raise MetricsError(f"the ledger {rel} has no existing folder above it, not written; {fix}")
+        folder = up
+    if not inside(os.path.realpath(folder), real_root):
+        raise MetricsError(f"the ledger {rel} resolves outside the repo ({os.path.realpath(folder)}), not written; "
+                           f"{fix}")
+    return path
+
+
+def inside(real, real_root):
+    return real == real_root or real.startswith(real_root.rstrip(os.sep) + os.sep)
+
+
+def make_ledger_folders(root, ledger, rel):
+    """E28: create the ledger's missing folders one level at a time, each checked with lstat right after its mkdir,
+    so a folder swapped for a symlink meanwhile stops the write instead of creating the next one elsewhere."""
+    real_root = os.path.realpath(str(root))
+    missing = []
+    folder = os.path.dirname(ledger)
+    while not os.path.lexists(folder):
+        missing.append(folder)
+        folder = os.path.dirname(folder)
+    for folder in reversed(missing):
+        try:
+            os.mkdir(folder)
+        except FileExistsError:
+            pass  # made by another hook meanwhile: checked below like ours
+        st = os.lstat(folder)
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode) or not inside(os.path.realpath(folder), real_root):
+            raise MetricsError(f"the ledger folder {os.path.relpath(folder, str(root))} changed into a link or a file "
+                               f"while it was being created, not written; remove it and rerun, or set metrics.ledger "
+                               f"in .claude/gw.json (ledger {rel})")
+
+
 def record(root, transcript, cfg):
     """Append the new tokens of `transcript` to the ledger; returns the number of lines written."""
     settings = config.metrics(cfg)
     if not settings["record"]:
         return 0
-    ledger = os.path.join(str(root), *posixpath.normpath(settings["ledger"]).split("/"))
+    ledger = ledger_target(root, settings["ledger"])
     seen = ledger_sums(ledger)
     new = []
     for key, now in sorted(totals(transcript).items()):
@@ -715,15 +775,18 @@ def record(root, transcript, cfg):
             new.append((key, diff))
     if not new:
         return 0
-    branch = git(root, "rev-parse", "--abbrev-ref", "HEAD").strip()
-    refs = head_refs(root)
+    with git_timeout(cfg):
+        branch = git(root, "rev-parse", "--abbrev-ref", "HEAD").strip()
+        refs = head_refs(root)
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     text = ""
     for (session, agent, model, day), diff in new:
         row = dict(diff, session=session, agent=agent, model=model, date=day, branch=branch, refs=refs, recorded=stamp)
         text += json.dumps(row, sort_keys=True, separators=(",", ":")) + "\n"
-    os.makedirs(os.path.dirname(ledger), exist_ok=True)
-    with open(ledger, "a", encoding="utf-8") as f:
+    make_ledger_folders(root, ledger, settings["ledger"])
+    ledger = ledger_target(root, settings["ledger"])  # again after the folders: nothing swapped in meanwhile
+    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+    with os.fdopen(os.open(ledger, flags, 0o666), "a", encoding="utf-8") as f:
         f.write(text)  # one write: the lines of this run go in together
     return len(new)
 
@@ -876,6 +939,12 @@ def git_path(root, name):
 
 
 def stage_ledger(root, cfg, index_file=None):
+    """B36 (see _stage_ledger), with the git calls limited by `metrics.gitTimeout` (C8)."""
+    with git_timeout(cfg):
+        return _stage_ledger(root, cfg, index_file)
+
+
+def _stage_ledger(root, cfg, index_file=None):
     """B36: add the ledger to the commit being made. Returns (staged, why): staged True when `git add` ran; why says
     why not (None when the ledger has no changes, so there is nothing worth saying). Raises MetricsError if git fails."""
     settings = config.metrics(cfg)

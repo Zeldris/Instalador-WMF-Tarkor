@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# galivelop-workflow v0.9.0
+# galivelop-workflow v0.10.1
 """The questions file (C1-C3, C10): the questions the agent has for the user, one entry each, kept in the file of
 `questions.path` in .claude/gw.json (default docs/questions.md) so they are not asked again in every iteration.
 
@@ -329,10 +329,10 @@ def cmd_answer(args, path):
     pairs = parse_answers(" ".join(args.text), {e.number for e in entries if e.status == "open"})
     for number, _ in pairs:
         e = by_number.get(number)
-        if e is None:
-            raise QuestionsError(f"Q-{number} does not exist; list the open ones: questions.py list")
-        if e.status != "open":
-            raise QuestionsError(f"Q-{number} is already {e.status}; only an open question can be answered")
+        if e is None or e.status != "open":
+            opened = ", ".join(f"Q-{n}" for n in sorted(x.number for x in entries if x.status == "open")) or "none"
+            what = "does not exist" if e is None else f"is already {e.status}; only an open question can be answered"
+            raise QuestionsError(f"Q-{number} {what}; the open ones are: {opened} (details: questions.py list)")
     if len({n for n, _ in pairs}) != len(pairs):
         raise QuestionsError("a number is answered twice; answer each question once")
     for number, answer in pairs:

@@ -1,5 +1,5 @@
 {
-  "$comment": "galivelop-workflow v0.9.0",
+  "$comment": "galivelop-workflow v0.10.1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/zeldris/Galivelop-workflow/main/schema/gw.schema.json",
   "title": "Galivelop-workflow project config (.claude/gw.json)",
@@ -80,6 +80,12 @@
       "default": "../Galivelop-workflow",
       "description": "Where review-scope.py looks for a clone of the workflow repo (relative to the repo root) to tell which files are vendored (D132); it must be at the version of this file."
     },
+    "workflowCloneAlso": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1},
+      "default": ["../{owner}/{repo}", "/home/user/{owner}/{repo}", "/home/user/{repo}"],
+      "description": "More folders where the workflow clone is looked for after workflowClone (B48): relative ones to the repo root; {owner} and {repo} come from workflowRepository; letter case is ignored. The cloud puts a repo added to a session at /home/user/<owner>/<repo>."
+    },
     "workflowRepository": {
       "type": "string",
       "minLength": 1,
@@ -130,9 +136,26 @@
       "default": false,
       "description": "One row per branch with a size limit (handoff.py)."
     },
+    "runnableCommands": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1},
+      "minItems": 1,
+      "default": ["python", "python3", "bash", "sh", "zsh", "npm", "npx", "yarn", "pnpm", "make", "pytest", "node", "git", "cargo", "go", "uv", "pip", "ruby", "php", "mvn", "gradle", "dotnet", "deno", "bun", "tox", "gh"],
+      "description": "E30 (A1): the programs handoff.py close-task accepts as the start of a command in a task record's `## Verification` (besides an existing .sh/.py/.js script of the project). Replaces the default list."
+    },
+    "releaseTagPattern": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[^\\x00-\\x20\\x7f-][^\\x00-\\x20\\x7f]*$",
+      "default": "v[0-9]*",
+      "description": "E30 (A8): the glob handoff.py archive gives `git tag --list` to find the release tags (the version is the tag without its leading non-digit characters: `v0.5.0` is 0.5.0). It must not start with `-`."
+    },
     "protectedBranch": {
       "type": "string",
-      "minLength": 1
+      "minLength": 1,
+      "pattern": "^(?![^\\n]*\\n)(?![-/.])(?!@$)(?!.*\\.\\.)(?!.*@\\{)(?!.*//)(?!.*/[.])(?!.*\\.lock(/|$))(?!.*[/.]$)[^\\x00-\\x20\\x7f~^:?*\\[\\\\]+$",
+      "errorMessage": "must be a git branch name (git check-ref-format --branch): no leading -, / or ., no trailing / or ., no spaces, no .., //, @{ or a part starting with . or ending in .lock, not @ alone, none of ~^:?*[\\; e.g. main",
+      "description": "E28 (A1): the pattern keeps git from reading it as an option (--upload-pack=...) or a bad ref."
     },
     "pushToProtected": {
       "enum": [
@@ -213,15 +236,23 @@
       "default": 30,
       "description": "Seconds each git call of the Stop hook (before-stop.py) may take before it counts as failed (a warning, never a block)."
     },
+    "stopCiTimeout": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 600,
+      "default": 30,
+      "description": "Seconds the Stop hook (before-stop.py) waits for ci-status.py when it looks for a CI of the pushed HEAD that is still queued or running (stopSeverity.ciPending); past it, the read counts as failed (a warning, never a block)."
+    },
     "stopSeverity": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "unpushed": {"type": "string", "enum": ["block", "warn"], "default": "block"},
-        "logRequired": {"type": "string", "enum": ["block", "warn"], "default": "block"}
+        "logRequired": {"type": "string", "enum": ["block", "warn"], "default": "block"},
+        "ciPending": {"type": "string", "enum": ["block", "warn", "off"], "default": "block"}
       },
-      "default": {"unpushed": "block", "logRequired": "block"},
-      "description": "What the Stop hook (before-stop.py) does for its two hard cases: unpushed (commits not pushed on a working branch) and logRequired (uncommitted changes while the log is not among them). block stops the session until fixed; warn only says it in the closing message."
+      "default": {"unpushed": "block", "logRequired": "block", "ciPending": "block"},
+      "description": "What the Stop hook (before-stop.py) does for its hard cases: unpushed (commits not pushed on a working branch), logRequired (uncommitted changes while the log is not among them) and ciPending (HEAD is pushed and its CI is still queued or running: how to schedule the check). block stops the session until fixed (ciPending: once per commit); warn only says it in the closing message; off (ciPending only) does not look."
     },
     "recover": {
       "type": "object",
@@ -249,26 +280,35 @@
         "cellLimit": {"type": "integer", "minimum": 100, "default": 800, "description": "Characters of a value cell of the log's state table (a warning; a failure with check --strict)."},
         "cellHardLimit": {"type": "integer", "minimum": 0, "default": 1600, "description": "Characters of a value cell of the log's state table over which handoff.py check fails even without --strict (D96); 0 = off."},
         "doneItems": {"type": "integer", "minimum": 1, "default": 5, "description": "Items the Done section keeps (handoff.py done drops the oldest; check warns over it)."},
-        "lockWait": {"type": "integer", "minimum": 0, "default": 10, "description": "Seconds the handoff.py commands that rewrite the log or pendingFile wait for another one that holds the repository lock before failing; 0 = do not wait."}
+        "lockWait": {"type": "integer", "minimum": 0, "default": 10, "description": "Seconds the handoff.py commands that rewrite the log or pendingFile wait for another one that holds the repository lock before failing; 0 = do not wait."},
+        "freeRows": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1, "default": ["Actualizado", "Updated", "Tests"], "description": "E30 (A2): labels of the shared rows of the log's state table that any commit may change (handoff.py own-row does not count them as another branch's row). Replaces the default list."},
+        "closedText": {"type": "object", "additionalProperties": {"type": "string", "minLength": 1}, "default": {"es": "Al fusionarse, rama terminada: no queda nada pendiente en ella.", "en": "Merged, branch finished: nothing is pending on it."}, "description": "E30 (A3): text handoff.py close-row writes in a closed branch's row, by language code; the one of languages.docs.primary, else the en one. A code you give replaces that language's default."}
       },
-      "default": {"rowLimit": 600, "cellLimit": 800, "cellHardLimit": 1600, "doneItems": 5, "lockWait": 10},
-      "description": "Size rules and lock wait of the log (handoff.py): rowLimit, cellLimit, cellHardLimit, doneItems and lockWait."
+      "default": {"rowLimit": 600, "cellLimit": 800, "cellHardLimit": 1600, "doneItems": 5, "lockWait": 10, "freeRows": ["Actualizado", "Updated", "Tests"], "closedText": {"es": "Al fusionarse, rama terminada: no queda nada pendiente en ella.", "en": "Merged, branch finished: nothing is pending on it."}},
+      "description": "Size rules, lock wait and texts of the log (handoff.py): rowLimit, cellLimit, cellHardLimit, doneItems, lockWait, freeRows (E30) and closedText (E30)."
     },
     "harvest": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "ideaChars": {"type": "integer", "minimum": 50, "default": 2000, "description": "Characters of an idea harvest.py keeps (a longer one is cut and marked as cut)."},
-        "commitsShown": {"type": "integer", "minimum": 1, "default": 30, "description": "Commits harvest.py lists per project."}
+        "commitsShown": {"type": "integer", "minimum": 1, "default": 30, "description": "Commits harvest.py lists per project."},
+        "retroAlias": {"type": "integer", "minimum": 0, "maximum": 1, "default": 1, "description": "1: harvest.py prints each retro as retro-<date>-<n> instead of its file name (E29); 0: the real path."}
       },
-      "default": {"ideaChars": 2000, "commitsShown": 30},
-      "description": "Sizes of the report of harvest.py (A13): ideaChars and commitsShown; an invalid value gives the defaults."
+      "default": {"ideaChars": 2000, "commitsShown": 30, "retroAlias": 1},
+      "description": "Report of harvest.py (A13): the sizes ideaChars and commitsShown, and the behavior retroAlias (retros printed as retro-<date>-<n>, E29); an invalid value gives the defaults."
     },
     "applyDiffLines": {
       "type": "integer",
       "minimum": 1,
       "default": 80,
       "description": "A13: lines of the template diff apply.py prints for a seeded file the project edited (the rest is counted)."
+    },
+    "applyFetchTimeout": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 60,
+      "description": "E121: seconds apply.py waits for the git fetch of the workflow tag of the installed version in a shallow clone; 0 = no limit. A failed or timed-out fetch only warns."
     },
     "doctorScanBytes": {
       "type": "integer",
@@ -291,6 +331,30 @@
       "uniqueItems": true,
       "default": ["success", "neutral", "skipped"],
       "description": "A13: the conclusions of a finished check-run that ci-status.py (and the merge guard review-before-main.sh, from the protected branch's config) counts as green. A run with any other conclusion, or not finished, is not green."
+    },
+    "ciWaitTimeout": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 5400,
+      "description": "E108: seconds ci-status.py --wait polls a pending CI before giving up (exit 1, still pending); 0 = one look, no wait."
+    },
+    "ciWaitInterval": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 30,
+      "description": "E108: seconds between two polls of ci-status.py --wait."
+    },
+    "ciWaitNoneGrace": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 600,
+      "description": "E121: seconds ci-status.py --wait waits for a commit that no CI has reported on (check.yml may ignore it by paths-ignore or branches-ignore) before giving up with state none; 0 = do not wait for it."
+    },
+    "ciWaitErrors": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 3,
+      "description": "E121: consecutive failed polls (network, API) of ci-status.py --wait before it gives up with exit 2; a single failure is retried."
     },
     "ciStatusTimeout": {
       "type": "integer",
@@ -384,6 +448,7 @@
         "stopSubagentMaxAge",
         "stopPushMarkerMaxAge",
         "stopGitTimeout",
+        "stopCiTimeout",
         "stopSeverity",
         "recover",
         "hookStdinWait",
@@ -397,6 +462,7 @@
         "subagentCounterStaleDays",
         "subagentTranscriptBytes",
         "subagentCapAction",
+        "subagentProjectNote",
         "contextGuard",
         "doctorTestDirsIgnore",
         "commitFormat",
@@ -422,6 +488,7 @@
         "mergeCleanup",
         "pushRetryDelays",
         "pushLsRemoteTimeout",
+        "pushShowCi",
         "decisionsFile",
         "wholeReadSkipExtensions",
         "wholeReadPaths",
@@ -431,12 +498,19 @@
         "wholeReadRepeatOnly",
         "wholeReadStaleDays",
         "wholeReadShortLines",
+        "roadmapEditGuard",
+        "roadmapDestinationWords",
         "screenshotSheet",
         "scoutMaxAgeDays",
         "harvest",
         "applyDiffLines",
+        "applyFetchTimeout",
         "ciGreenConclusions",
         "ciStatusTimeout",
+        "ciWaitTimeout",
+        "ciWaitInterval",
+        "ciWaitNoneGrace",
+        "ciWaitErrors",
         "ciStepTimeout",
         "ciSystemCommands",
         "doctorScanBytes",
@@ -446,7 +520,10 @@
         "review",
         "modes",
         "taskRecord",
-        "scopeGuard"
+        "scopeGuard",
+        "reviewGitTimeout",
+        "configGuard",
+        "doctor"
       ],
       "description": "Top-level keys of .claude/gw.json whose change does not make a branch push run the full check (E47): when the push's new commits change only these keys of the config, its related tests run. Any other key, an added, removed or broken config, and fullCheckSkipKeys itself still count as an environment change. The list replaces the default one."
     },
@@ -470,6 +547,18 @@
         ".claude/gw.local.json"
       ],
       "description": "Files (relative to the repo root, no '..') whose content is part of the check-cache key, for ignored files the check reads and the git tree does not see; a missing file counts as absent; [] = the key is the tree alone."
+    },
+    "checkCacheIgnore": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "^(?!/)(?!(.*/)?\\.\\.(/|$)).+$"
+      },
+      "default": [
+        "docs/metrics/ledger.jsonl"
+      ],
+      "description": "Tracked paths (relative to the repo root, no '..') left out of the tree the check-cache key uses, for files hooks append on their own (the token ledger); [] = the whole tree is the key. Absent, it follows metrics.ledger (B63: config.py resolves it); the default shown is the one for the default ledger."
     },
     "checkLogKeep": {
       "type": "integer",
@@ -610,6 +699,13 @@
       "pattern": "^(?!/)(?!(.*/)?\\.\\.(/|$)).+\\.md$",
       "description": "Repo-relative file where `ci-local.py --record` records each local run of the GitHub CI (a Markdown file; absent: docs/records/ci-local.md, or the old docs/registros/ci-local.md when only that exists). The PR hook takes a green line of it, whose commit has only content after it, as the CI that GitHub did not start (no Actions quota, no runners); it is never code for is-code.sh."
     },
+    "ciLocalPassEnv": {
+      "type": "array",
+      "items": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*(?![\\s\\S])"},
+      "uniqueItems": true,
+      "default": [],
+      "description": "E28 D4: names of environment variables of the calling shell that `ci-local.py` also passes to each `run:` step. A step starts from a minimal set of this shell's environment variables (PATH, HOME, LANG, LC_*, TMPDIR, TERM, SHELL, USER, the proxy and CA settings, CLAUDE_CODE_REMOTE, GW_*), plus the CI and GITHUB_* values the script sets and the step's own env:; tokens and keys held in environment variables (GITHUB_TOKEN, GH_TOKEN, ANTHROPIC_API_KEY, AWS_*, SSH_AUTH_SOCK...) never reach it unless listed here. HOME is kept, so files under it (gh's hosts.yml, .netrc, .git-credentials) stay readable by the steps, as when run by hand. An invalid value is a config error: ci-local.py exits with 2."
+    },
     "ciLocalWorkflows": {
       "type": "array",
       "items": {"type": "string", "minLength": 1},
@@ -685,6 +781,11 @@
       "uniqueItems": true,
       "default": [],
       "description": "D127: the stacks whose .gitignore block apply.py --init writes (templates/gitignore/<stack>.gitignore). Empty: the stacks found by their marker files in the root (pyproject.toml, package.json, go.mod, Cargo.toml...)."
+    },
+    "gitignoreCommon": {
+      "type": "boolean",
+      "default": true,
+      "description": "E28: whether the .gitignore block apply.py --init writes starts with templates/gitignore/common.gitignore (.env, .env.* but the samples, .claude/settings.local.json, *.gw-tmp), also with no stack."
     },
     "legacyNamesMax": {
       "type": "integer",
@@ -1150,13 +1251,20 @@
           "type": "boolean",
           "default": true,
           "description": "D142: session-start.sh compares the session model the last gw-selector line of the transcript recommends (`Session: <model> <effort>`) with the model the session runs on (the hook's `model`, else the last assistant message) and warns when their families differ, so a resumed session does not carry on with the wrong model. false turns the warning off."
+        },
+        "sessionSearchBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 33554432,
+          "description": "E103: how far back in the transcript (bytes) models.py session-check looks for the last gw-selector `Session:` line when it is not in the last subagent.subagentTranscriptBytes: the window doubles up to this size. Past it the check says it did not run."
         }
       },
       "default": {
         "disabled": [],
         "agentFields": ["model", "effort"],
         "checkLevers": true,
-        "sessionCheck": true
+        "sessionCheck": true,
+        "sessionSearchBytes": 33554432
       },
       "description": "Which models the workflow may use (B7) and how each agent gets its model and effort (B11)."
     },
@@ -1231,16 +1339,17 @@
         "systemAdvice": {"type": "boolean", "default": true},
         "nearRatio": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.8},
         "warnedMax": {"type": "integer", "minimum": 1, "default": 32},
-        "clearAfterTask": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.25}
+        "clearAfterTask": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.25},
+        "gitTimeout": {"type": "integer", "minimum": 1, "maximum": 600, "default": 10, "description": "E30: seconds each git call of context_guard.py may take."}
       },
-      "default": {"cutoff": 0, "window": 200000, "autocompactShare": 0.8, "warn": 25, "alarm": 50, "charsPerToken": 3.5, "bigWindow": 1000000, "systemAdvice": true, "nearRatio": 0.8, "warnedMax": 32, "clearAfterTask": 0.25},
+      "default": {"cutoff": 0, "window": 200000, "autocompactShare": 0.8, "warn": 25, "alarm": 50, "charsPerToken": 3.5, "bigWindow": 1000000, "systemAdvice": true, "nearRatio": 0.8, "warnedMax": 32, "clearAfterTask": 0.25, "gitTimeout": 10},
       "description": "Startup-context guard (B21): recover.py --state compares the first turn after a /clear or a compaction with the compaction cutoff (cutoff tokens, or 0 = window x autocompactShare) and warns above warn percent and alarms above alarm percent; a second startup over alarm after a compaction is a loop. systemAdvice: when a big startup (over warn) weighs most in the system (prompt, tools, MCP), the loop alarm and the compaction-budget warning ask to disable unused connectors instead of /clear (D122). nearRatio (B31): when the task's compaction budget is already spent and the current context reaches this fraction of the cutoff, the Stop hook (before-stop.py) blocks once per stretch telling the agent to close the step before the next compaction; only with a known window (cutoff or window written in the project's contextGuard, or a [1m] model id); 0 = off. warnedMax (B31): sessions (transcripts) whose warned stretch that once-per-stretch marker (<git dir>/gw-context-warn) remembers; the oldest is dropped first. clearAfterTask (E66): when a roadmap row turned done in a commit of the current stretch and the conversation the stretch added since its startup (what a /clear drops) reaches this fraction of the cutoff, recover.py --state says so and the Stop hook blocks once per closed task (<git dir>/gw-clear-warn) asking for /clear before the next task; 0 = off."
     },
     "metrics": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "ledger": {"type": "string", "minLength": 1, "default": "docs/metrics/ledger.jsonl"},
+        "ledger": {"type": "string", "minLength": 1, "pattern": "^(?![^\\n]*\\n)(?![/\\\\~])(?![A-Za-z]:)(?!(.*[/\\\\])?\\.\\.([/\\\\]|$))", "errorMessage": "must be a repo-relative path (no leading /, \\ or ~, no drive letter, no .. segment); since E28 a ledger outside the repo is refused: move the file into the repo and set metrics.ledger in .claude/gw.json to its path from the repo root, e.g. docs/metrics/ledger.jsonl", "default": "docs/metrics/ledger.jsonl"},
         "record": {"type": "boolean", "default": true},
         "commitLedger": {"type": "boolean", "default": true, "description": "B36: the pre-commit hook (metrics.py stage-ledger) adds the changed ledger to the next work commit, so it needs no commit of its own; never during a merge, cherry-pick, revert or rebase, never in git commit <paths>/--only, never when the ledger is ignored or is the only staged change; false leaves the ledger to the user."},
         "reports": {"type": "string", "minLength": 1, "default": "docs/metrics"},
@@ -1372,7 +1481,7 @@
       "type": "integer",
       "minimum": 1,
       "default": 40,
-      "description": "Lines of the failing log check.sh shows when a check fails; the environment variable GW_CHECK_TAIL, when set, wins."
+      "description": "Lines of the failing log that check.sh, merge-branch.sh, red-without-fix.sh, session-start.sh and pre-push show when a command fails (they showed 20, 5, 10 and 30 before E30; every one shows this many now, 40 by default); the environment variable GW_CHECK_TAIL, when set, wins for check.sh."
     },
     "releaseCheckBranches": {
       "type": "array",
@@ -1387,20 +1496,24 @@
         "filePattern": {"type": "string", "minLength": 1, "default": "(^|/)retro-[^/]*\\.md$"},
         "statusMarker": {"type": "string", "minLength": 1, "default": "(Estado|Status)"},
         "decidedWords": {"type": "string", "minLength": 1, "default": "aplicad[ao]s?|rechazad[ao]s?|aplazad[ao]s?|decidid[ao]s?|aprobad[ao]s?|applied|rejected|deferred|decided|approved"},
-        "pendingWords": {"type": "string", "minLength": 1, "default": "pendientes?|pending|undecided|sin decidir|aún no|not yet"}
+        "pendingWords": {"type": "string", "minLength": 1, "default": "pendientes?|pending|undecided|sin decidir|aún no|not yet"},
+        "sweepHeading": {"type": "string", "minLength": 1, "default": "^#+ .*(Barrido|Sweep)"},
+        "sweepNone": {"type": "string", "minLength": 1, "default": "ningún script|no script"},
+        "sweepMinItems": {"type": "integer", "minimum": 1, "default": 2}
       },
-      "default": {"filePattern": "(^|/)retro-[^/]*\\.md$", "statusMarker": "(Estado|Status)", "decidedWords": "aplicad[ao]s?|rechazad[ao]s?|aplazad[ao]s?|decidid[ao]s?|aprobad[ao]s?|applied|rejected|deferred|decided|approved", "pendingWords": "pendientes?|pending|undecided|sin decidir|aún no|not yet"},
-      "description": "How reviewed.sh (requireRetro) finds and reads a retro, as regexes in the common subset of grep -E and Python re: filePattern (matched in the path of each file the branch adds), statusMarker (the text after the opening ** of the line that starts the status paragraph), decidedWords (whole words that record the decision) and pendingWords (words that cancel it, in any position of that paragraph). Each key falls back to its default."
+      "default": {"filePattern": "(^|/)retro-[^/]*\\.md$", "statusMarker": "(Estado|Status)", "decidedWords": "aplicad[ao]s?|rechazad[ao]s?|aplazad[ao]s?|decidid[ao]s?|aprobad[ao]s?|applied|rejected|deferred|decided|approved", "pendingWords": "pendientes?|pending|undecided|sin decidir|aún no|not yet", "sweepHeading": "^#+ .*(Barrido|Sweep)", "sweepNone": "ningún script|no script", "sweepMinItems": 2},
+      "description": "How reviewed.sh (requireRetro) finds and reads a retro, as regexes in the common subset of grep -E and Python re: filePattern (matched in the path of each file the branch adds), statusMarker (the text after the opening ** of the line that starts the status paragraph), decidedWords (whole words that record the decision) and pendingWords (words that cancel it, in any position of that paragraph); E116: sweepHeading (a heading of the retro that opens a sweep proposal), sweepMinItems (how many list items under it list the minors it clears) and sweepNone (words that say no script has enough, instead). Each key falls back to its default."
     },
     "redWithoutFix": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "compileRegex": {"type": "string", "minLength": 1, "default": "SyntaxError|IndentationError|ModuleNotFoundError|ImportError|ERROR collecting|error: could not compile|error\\[E[0-9]+\\]|error TS[0-9]+|Cannot find module|cannot find symbol|undefined reference|build failed|Failed to compile"},
-        "testRegex": {"type": "string", "minLength": 1, "default": "(def|fn|func|function)[[:space:]]+_?[Tt]est|(^|[^[:alnum:]_.])(it|test|describe)[[:space:]]*\\(|#\\[test\\]|@Test|unittest\\.TestCase|^[+@ -]*test_[A-Za-z0-9_]*[[:space:]]*\\(\\)"}
+        "testRegex": {"type": "string", "minLength": 1, "default": "^[+@ [:space:]-]*(async[[:space:]]+)?(def|fn|func|function)[[:space:]]+_?[Tt]est|^[+@ [:space:]-]*(it|test|describe)[[:space:]]*\\(|#\\[test\\]|@Test|unittest\\.TestCase|^[+@ [:space:]-]*test_[A-Za-z0-9_]*[[:space:]]*\\(\\)"},
+        "testPathRegex": {"type": "string", "minLength": 1, "default": "(^|/)(tests?|__tests__|specs?)/|(^|/)test_[^/]*$|_tests?\\.[A-Za-z0-9]+$|\\.(test|spec)\\.[A-Za-z0-9]+$|(^|/)[^/]*Tests?\\.(java|kt|cs|swift)$"}
       },
-      "default": {"compileRegex": "SyntaxError|IndentationError|ModuleNotFoundError|ImportError|ERROR collecting|error: could not compile|error\\[E[0-9]+\\]|error TS[0-9]+|Cannot find module|cannot find symbol|undefined reference|build failed|Failed to compile", "testRegex": "(def|fn|func|function)[[:space:]]+_?[Tt]est|(^|[^[:alnum:]_.])(it|test|describe)[[:space:]]*\\(|#\\[test\\]|@Test|unittest\\.TestCase|^[+@ -]*test_[A-Za-z0-9_]*[[:space:]]*\\(\\)"},
-      "description": "red-without-fix.sh, regexes for grep -E (POSIX classes allowed): compileRegex is what a load/compile red prints (--compile-re on the command line wins); testRegex finds test code in a fix file (a match refuses the file, exit 2). An invalid regex makes the script exit 2."
+      "default": {"compileRegex": "SyntaxError|IndentationError|ModuleNotFoundError|ImportError|ERROR collecting|error: could not compile|error\\[E[0-9]+\\]|error TS[0-9]+|Cannot find module|cannot find symbol|undefined reference|build failed|Failed to compile", "testRegex": "^[+@ [:space:]-]*(async[[:space:]]+)?(def|fn|func|function)[[:space:]]+_?[Tt]est|^[+@ [:space:]-]*(it|test|describe)[[:space:]]*\\(|#\\[test\\]|@Test|unittest\\.TestCase|^[+@ [:space:]-]*test_[A-Za-z0-9_]*[[:space:]]*\\(\\)", "testPathRegex": "(^|/)(tests?|__tests__|specs?)/|(^|/)test_[^/]*$|_tests?\\.[A-Za-z0-9]+$|\\.(test|spec)\\.[A-Za-z0-9]+$|(^|/)[^/]*Tests?\\.(java|kt|cs|swift)$"},
+      "description": "red-without-fix.sh, regexes for grep -E (POSIX classes allowed): compileRegex is what a load/compile red prints (--compile-re on the command line wins); testPathRegex matches the path of a test file (a fix file whose path matches is refused, exit 2, without reading it); testRegex finds anchored test markers in the other fix files (a match refuses the file, exit 2). An invalid regex makes the script exit 2."
     },
     "branchPrefixes": {
       "type": "object",
@@ -1423,6 +1536,83 @@
       "minimum": 0,
       "default": 30,
       "description": "Seconds each `git ls-remote` of push.sh (the check that the remote has the pushed commit) may take before it counts as unreadable (D94); 0 = no limit."
+    },
+    "subagentProjectNote": {
+      "type": "boolean",
+      "default": true,
+      "description": "E116: with true, the first subagent call of a session gets one reminder (subagent-cap.py) to read the project file of gw-orchestrate-dealer and of gw-selector (.claude/gw/<skill>.md) when it exists, since the skills say 'if it exists' and a session that does not look misses it; false: no reminder."
+    },
+    "pushShowCi": {
+      "type": "boolean",
+      "default": true,
+      "description": "E117: after a successful push, push.sh prints the CI state of the commit origin had before it (ci-status.py --sha), so a red does not go unseen for several pushes. It only informs: it never changes the exit code, and an unreadable CI (no network, no GitHub origin) prints one line."
+    },
+    "pushMarkerOrphanMinutes": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 1440,
+      "description": "E30: minutes after which the pre-push hook counts a push marker (gw-push-in-progress of another push whose pid it cannot see, as from another container) as an orphan and removes it with its temporary worktree. Not the Stop hook's stopPushMarkerMaxAge."
+    },
+    "subagentWorker": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+      "default": "gw-worker",
+      "description": "E30: the agent (templates/claude/agents/<name>.md) subagent-cap.py advises for a general-purpose subagent that has its own model and effort."
+    },
+    "subagentReviewer": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+      "default": "gw-reviewer",
+      "description": "E30: the agent subagent-cap.py advises for a review (the reviewer counterpart of subagentWorker)."
+    },
+    "wholeReadCommands": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1, "pattern": "^[A-Za-z0-9._-]+$"},
+      "uniqueItems": true,
+      "default": ["cat", "tac", "nl", "less", "more", "bat", "batcat"],
+      "description": "E30: the commands whole-read.py takes for a whole read of the log or a record in a Bash call (cat file); the list replaces the default one. head, tail, sed, grep and the like are not whole reads."
+    },
+    "gitignoreStackMarkers": {
+      "type": "object",
+      "additionalProperties": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+      "default": {"python": ["pyproject.toml", "requirements.txt", "setup.py", "setup.cfg", "Pipfile"], "node": ["package.json"], "go": ["go.mod"], "rust": ["Cargo.toml"]},
+      "description": "E30: for each stack of gitignoreStacks, the root files (exact names) whose presence apply.py --init takes as the project using it when gitignoreStacks is empty. The object replaces the default one (a stack left out is no longer detected)."
+    },
+    "reviewGitTimeout": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 3600,
+      "default": 120,
+      "description": "E30: seconds each git call of review-before-main.sh (the main-branch guard of the Bash hook) may take; when one runs past it the hook blocks (fails closed) and says how to retry. 0 = no limit."
+    },
+    "configGuard": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "gitTimeout": {"type": "integer", "minimum": 1, "maximum": 600, "default": 10, "description": "Seconds each git call of config-guard.py (the PreToolUse hook on Bash that looks at what a git command would change) may take; past it the hook cannot tell and asks."}
+      },
+      "default": {"gitTimeout": 10},
+      "description": "E30: limits of config-guard.py."
+    },
+    "doctor": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "timeoutSeconds": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "scout": {"type": "integer", "minimum": 1, "maximum": 3600, "default": 60, "description": "Seconds the scout comparison (gw-scout-updates) that doctor.py runs may take."},
+            "imagemagick": {"type": "integer", "minimum": 1, "maximum": 600, "default": 30, "description": "Seconds the ImageMagick probe of doctor.py may take."},
+            "gh": {"type": "integer", "minimum": 1, "maximum": 600, "default": 10, "description": "Seconds `gh auth status` may take in doctor.py."}
+          },
+          "default": {"scout": 60, "imagemagick": 30, "gh": 10}
+        }
+      },
+      "default": {"timeoutSeconds": {"scout": 60, "imagemagick": 30, "gh": 10}},
+      "description": "E30: limits of doctor.py's external calls (seconds); a call that runs past its limit counts as unavailable."
     },
     "decisionsFile": {
       "type": "string",
@@ -1448,14 +1638,14 @@
     },
     "readPointers": {
       "type": "object",
-      "propertyNames": {"minLength": 1},
+      "propertyNames": {"minLength": 1, "pattern": "^(?![/~])(?!(.*/)?\\.\\.(/|$))", "errorMessage": "must be a repo-relative path (no leading / or ~, no .. segment); write it from the repo root, e.g. docs/plan.md"},
       "additionalProperties": {"type": "string", "minLength": 1},
       "default": {},
       "description": "{\"<repo-relative file, or folder ending with />\": \"<command>\"}: files the whole-read warning watches (Read and Bash) and the command its note gives instead of reading them whole; it wins over the note for the log or a record."
     },
     "wholeReadDenyPaths": {
       "type": "object",
-      "propertyNames": {"minLength": 1},
+      "propertyNames": {"minLength": 1, "pattern": "^(?![/~])(?!(.*/)?\\.\\.(/|$))", "errorMessage": "must be a repo-relative path (no leading / or ~, no .. segment); write it from the repo root, e.g. docs/plan.md"},
       "additionalProperties": {"type": "string", "minLength": 1},
       "default": {},
       "description": "{\"<repo-relative file, or folder ending with />\": \"<command>\"}: files whose whole read (Read without offset or limit, cat and the like by Bash) whole-read.py rejects, whatever their size, with a reason that gives the command instead (E70); a partial read passes and the denial wins over the warnings."
@@ -1487,6 +1677,19 @@
       "default": 40,
       "description": "Lines above which a Bash range read (sed -n A,Bp, head -n N) of the hand-off log or a roadmapFiles file bigger than wholeReadWarnBytes counts as a whole read for whole-read.py (E85); a shorter range says nothing. 0 = every range warns."
     },
+    "roadmapEditGuard": {
+      "type": "string",
+      "enum": ["deny", "warn", "off"],
+      "default": "deny",
+      "description": "What whole-read.py does with a Bash command that edits a roadmapFiles file in place (sed -i, sed --in-place, perl -i) (E123): deny it, warn and let it run, or off. The fix it names: roadmap.py done <id>, which marks the row in every language."
+    },
+    "roadmapDestinationWords": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1},
+      "minItems": 1,
+      "default": ["para el parche", "para la", "for patch", "for the patch"],
+      "description": "Phrases that, right before a backticked version in a roadmap task cell, name it as the row's destination (E125): roadmap.py list <version> and version.py --release take those rows of any table, besides the version's own section. A version closing the cell's final parenthesis (; `X`) also counts; origin phrases (retro de la `X`) match none."
+    },
     "screenshotSheet": {
       "type": "object",
       "additionalProperties": false,
@@ -1509,9 +1712,10 @@
           "default": "docs/questions.md",
           "pattern": "^(?!/)(?!(.*/)?\\.\\.(/|$)).+[^/]$",
           "description": "Repo-relative path of the questions file that questions.py reads and rewrites (C1)."
-        }
+        },
+        "isCodeTimeout": {"type": "integer", "minimum": 1, "maximum": 600, "default": 30, "description": "E30: seconds the is-code.sh call of questions-guard.py may take (the guard fails closed past it)."}
       },
-      "default": {"path": "docs/questions.md"},
+      "default": {"path": "docs/questions.md", "isCodeTimeout": 30},
       "description": "The questions file (C1-C3, C10): one entry per question for the user, answered by number with questions.py answer."
     },
     "privateCheck": {
@@ -1523,12 +1727,19 @@
           "properties": {
             "emails": {"type": "boolean", "default": true},
             "allowEmails": {"type": "array", "items": {"type": "string", "minLength": 1, "pattern": "^[^@\\s]+@[^@\\s]+$"}, "default": []},
-            "maxHits": {"type": "integer", "minimum": 1, "default": 10}
+            "maxHits": {"type": "integer", "minimum": 1, "default": 10},
+            "localEnv": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$", "default": "GW_LOCAL_JSON"},
+            "requireNames": {"enum": ["protected", "always", "never"], "default": "protected"},
+            "patterns": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["name", "regex"], "properties": {"name": {"type": "string", "minLength": 1}, "regex": {"type": "string", "minLength": 1}}}, "default": [{"name": "session link", "regex": "claude\\.ai/code/session_[A-Za-z0-9_-]+"}, {"name": "home path", "regex": "(?<![\\w.~-])/(?:home|Users)/[A-Za-z0-9._-]*[A-Za-z0-9_-]"}, {"name": "private IP", "regex": "(?<![\\w.])(?:10(?:\\.\\d{1,3}){3}|172\\.(?:1[6-9]|2\\d|3[01])(?:\\.\\d{1,3}){2}|192\\.168(?:\\.\\d{1,3}){2})(?!\\w|\\.\\d)"}]},
+            "allowPatterns": {"type": "array", "items": {"type": "string", "minLength": 1}, "default": ["^/(?:home|Users)/(?:user|username|you|your-?name|me|x|name|example|runner|Shared|\\.\\.\\.)$"]},
+            "keyFormats": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true, "default": []},
+            "secretNames": {"type": "array", "items": {"type": "string", "minLength": 1, "pattern": "^[A-Za-z0-9_-]+$"}, "uniqueItems": true, "default": []},
+            "allowDomains": {"type": "array", "items": {"type": "string", "minLength": 1, "pattern": "^[A-Za-z0-9.-]+$"}, "uniqueItems": true, "default": ["example.com", "example.org", "example.net"]}
           }
         }
       ],
-      "default": {"emails": true, "allowEmails": [], "maxHits": 10},
-      "description": "private-check.py (pre-push, on what each push adds): key formats, e-mail addresses (emails, default true) other than the built-in example/noreply ones and allowEmails (public; private ones go in the local .claude/gw.local.json), maxHits (hits printed before \"... and N more\", default 10), and the privateNames of .claude/gw.local.json. false turns it all off; true is the defaults."
+      "default": {"emails": true, "allowEmails": [], "maxHits": 10, "localEnv": "GW_LOCAL_JSON", "requireNames": "protected", "patterns": [{"name": "session link", "regex": "claude\\.ai/code/session_[A-Za-z0-9_-]+"}, {"name": "home path", "regex": "(?<![\\w.~-])/(?:home|Users)/[A-Za-z0-9._-]*[A-Za-z0-9_-]"}, {"name": "private IP", "regex": "(?<![\\w.])(?:10(?:\\.\\d{1,3}){3}|172\\.(?:1[6-9]|2\\d|3[01])(?:\\.\\d{1,3}){2}|192\\.168(?:\\.\\d{1,3}){2})(?!\\w|\\.\\d)"}], "allowPatterns": ["^/(?:home|Users)/(?:user|username|you|your-?name|me|x|name|example|runner|Shared|\\.\\.\\.)$"], "keyFormats": [], "secretNames": [], "allowDomains": ["example.com", "example.org", "example.net"]},
+      "description": "private-check.py (pre-push, on what each push adds): key formats, e-mail addresses (emails, default true) other than the built-in example/noreply ones and allowEmails (public; private ones go in the local .claude/gw.local.json), maxHits (hits printed before \"... and N more\", default 10), and the privateNames of .claude/gw.local.json. localEnv (E29): the environment variable (default GW_LOCAL_JSON) that holds the same JSON object as the local file when the file is absent (cloud containers; set it in the environment settings, never in the repo); the file wins. requireNames: with no local list, private-check.py exits 2 on a push to the protectedBranch (protected, default) or always (always); never only prints a notice (and harvest.py then prints unanonymised text). patterns (E29): extra detectors, each {name, regex}; default Claude session links, personal home paths (/home/<name>, /Users/<name>) and private IPv4 (10/8, 172.16/12, 192.168/16); a hit is printed masked. allowPatterns (E29): regexes searched in each match of patterns; a match one of them finds passes (default: generic placeholders such as /home/user or /Users/you). Each list replaces its default. keyFormats and secretNames (E30): regexes (extended, as for grep -E) and words that the pre-commit hook adds to its built-in secret detectors (key and token formats; names such as secret, password, token or api key whose assignment holds a literal value); they only add, the built-in ones cannot be removed; an invalid regex refuses the commit. allowDomains (E30): domains (and their subdomains) whose e-mail addresses private-check.py always lets through (default example.com, example.org, example.net); the list replaces its default. false turns it all off; true is the defaults."
     },
     "modes": {
       "type": "object",
@@ -1551,9 +1762,10 @@
         "requiredFor": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true, "default": ["feat", "fix", "hotfix"]},
         "sections": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1, "uniqueItems": true, "default": ["Goal", "Scope", "Acceptance", "Files", "Change log", "Verification"]},
         "logSections": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1, "uniqueItems": true, "default": ["Why", "Alternatives", "Changed because"]},
-        "pendingMarker": {"type": "string", "minLength": 1, "default": "pending"}
+        "pendingMarker": {"type": "string", "minLength": 1, "default": "pending"},
+        "gitTimeout": {"type": "integer", "minimum": 1, "maximum": 600, "default": 10, "description": "E30: seconds each git call of task.py (which questions-guard.py and scope-guard.py run on every edit) may take."}
       },
-      "default": {"enabled": false, "path": "docs/tasks", "requiredFor": ["feat", "fix", "hotfix"], "sections": ["Goal", "Scope", "Acceptance", "Files", "Change log", "Verification"], "logSections": ["Why", "Alternatives", "Changed because"], "pendingMarker": "pending"},
+      "default": {"enabled": false, "path": "docs/tasks", "requiredFor": ["feat", "fix", "hotfix"], "sections": ["Goal", "Scope", "Acceptance", "Files", "Change log", "Verification"], "logSections": ["Why", "Alternatives", "Changed because"], "pendingMarker": "pending", "gitTimeout": 10},
       "description": "Task record (C11, I-lifecycle design): with enabled true, the commit-msg hook (commit-message.py) requires that a commit of a type in requiredFor that changes code (what is-code.sh calls code; the files under path do not count) and is not WIP, a merge or the review mark touches <path>/<id>.md (with the headings of sections, in order) and ADDS a new file <path>/<id>/<date>-<agent>-<token>.md for each id of its Refs trailer: a first line `# <date> · <skill or session> · <commit or pendingMarker> · <id>` and a non-empty `## <heading>` for each of logSections (form only; REVIEW.md asks for the quality). The commit sha of an entry is not written into the file (that would dirty the tree after the commit): scripts/task.py resolves the pendingMarker from `git log --diff-filter=A`. Default off so installed projects keep working; this repo turns it on. Create the files with: python3 scripts/task.py new <id> and python3 scripts/task.py log <id> --agent <skill|session>."
     },
     "scopeGuard": {
@@ -1562,7 +1774,8 @@
       "properties": {
         "mode": {"type": "string", "enum": ["off", "warn", "block", "auto"], "default": "warn"},
         "skipStamps": {"type": "boolean", "default": true, "description": "B44: a change that only touches the stamped version (galivelop-workflow vX.Y.Z, version) is not a deviation (scope-guard.py), and review-scope.py --trivial does not count those lines. false = they count."},
-        "skipVendored": {"type": "boolean", "default": true, "description": "B44: a staged file that apply.py --vendored says is an unchanged copy of the workflow is not a deviation (pre-commit only; needs the workflow repo: $GW_WORKFLOW). false = it counts."}
+        "skipVendored": {"type": "boolean", "default": true, "description": "B44: a staged file that apply.py --vendored says is an unchanged copy of the workflow is not a deviation (pre-commit only; needs the workflow repo: $GW_WORKFLOW). false = it counts."},
+        "vendoredTimeout": {"type": "integer", "minimum": 1, "maximum": 600, "default": 30, "description": "E30: seconds the apply.py --vendored question of scope-guard.py may take; past it the files count as before (the safe side)."}
       },
       "default": {"mode": "warn"},
       "description": "Frozen scope (C13): scope-guard.py, a PreToolUse hook on Edit/Write/MultiEdit/NotebookEdit, compares the edited file with the `## Files` section of the current task's record (taskRecord.path/<id>.md; the current task as in questions-guard.py). A file outside it: warn = allowed with a warning once per task and file, and a line in <git common dir>/gw/deviations.jsonl (task.py deviations); block = denied; auto = block while modes.questions is true (restrictive), else warn; off = nothing. The record, its folder, the questions file and the log are always allowed; no task, no record or no Files section = allowed. The pre-commit hook checks the staged files the same way (outside Claude Code too): warns, or refuses in block mode. To go on: add the file to Files and explain it in the record's Change log, or open a new task: python3 scripts/task.py new <newid> --related <id>."
@@ -1595,6 +1808,7 @@
         "lfsThresholdKb": {"type": "integer", "minimum": 1, "default": 200, "description": "E5: doctor.py warns about a baseline larger than this (KiB) that .gitattributes does not put in Git LFS."},
         "nodeCacheDays": {"type": "integer", "minimum": 0, "default": 30, "description": "E5: `front.py` removes the package caches of <git common dir>/gw/front-node/ (one per package-lock) not used for this many days, other than the current one and any being installed; 0 = never."},
         "defaultHeight": {"type": "integer", "minimum": 1, "default": 800, "description": "Viewport height of a breakpoint without `$extensions.gw.height`."},
+        "playwrightArgs": {"type": "array", "items": {"type": "string", "minLength": 1}, "default": ["--trace", "off", "--forbid-only", "--reporter", "line"], "description": "E30: the arguments `front.py run` passes to `playwright test` after `test` (the list replaces the default one; --update-snapshots, the project and the tag filters are added after)."},
         "stylelint": {
           "type": "object",
           "additionalProperties": false,
@@ -1618,7 +1832,7 @@
           "default": {"all": ["chromium"], "main": ["webkit", "firefox"]}
         }
       },
-      "default": {"tokens": null, "out": "front/generated", "breakpointGroup": "breakpoint", "mainBreakpoints": [], "defaultHeight": 800, "stylelint": {"colorProperties": ["color", "background-color", "border-color", "border-top-color", "border-right-color", "border-bottom-color", "border-left-color", "outline-color", "fill", "stroke"], "spacingProperties": ["/^margin/", "/^padding/", "/^gap/", "/^row-gap/", "/^column-gap/"], "sizeProperties": ["font-size"], "ignoreValues": ["inherit", "initial", "unset", "revert", "none", "transparent", "currentColor", "currentcolor", "0", "auto"], "expandShorthand": true}, "browsers": {"all": ["chromium"], "main": ["webkit", "firefox"]}, "dir": ".", "stylelintFiles": ["**/*.{css,scss}"], "visualTag": "@visual", "dockerImage": "mcr.microsoft.com/playwright:v{playwright}-noble", "snapshotGlob": "**/*-snapshots/*.png", "snapshotStamp": "front/snapshots.version", "lfsThresholdKb": 200, "nodeCacheDays": 30},
+      "default": {"tokens": null, "out": "front/generated", "breakpointGroup": "breakpoint", "mainBreakpoints": [], "defaultHeight": 800, "playwrightArgs": ["--trace", "off", "--forbid-only", "--reporter", "line"], "stylelint": {"colorProperties": ["color", "background-color", "border-color", "border-top-color", "border-right-color", "border-bottom-color", "border-left-color", "outline-color", "fill", "stroke"], "spacingProperties": ["/^margin/", "/^padding/", "/^gap/", "/^row-gap/", "/^column-gap/"], "sizeProperties": ["font-size"], "ignoreValues": ["inherit", "initial", "unset", "revert", "none", "transparent", "currentColor", "currentcolor", "0", "auto"], "expandShorthand": true}, "browsers": {"all": ["chromium"], "main": ["webkit", "firefox"]}, "dir": ".", "stylelintFiles": ["**/*.{css,scss}"], "visualTag": "@visual", "dockerImage": "mcr.microsoft.com/playwright:v{playwright}-noble", "snapshotGlob": "**/*-snapshots/*.png", "snapshotStamp": "front/snapshots.version", "lfsThresholdKb": 200, "nodeCacheDays": 30},
       "description": "E5: front-end tests. `tokens` is the repo-relative path to a design-tokens JSON (a subset of the W3C DTCG format: nested groups, leaves with `$value` and `$type`, aliases `{group.token}`); null = the project has no front and `front.py` does nothing. `python3 scripts/front.py check` validates it and `generate` writes `tokens.css`, `_tokens.scss`, `stylelint.tokens.json` and `playwright.projects.json` into `out` (declare them in `generated` so the check compares them). `breakpointGroup` is the token group whose leaves are the breakpoints (px widths; optional viewport height in `$extensions.gw.height`, default 800). `mainBreakpoints` names the breakpoints that also run in `browsers.main`; empty = the smallest and the largest. `browsers.all` runs at every breakpoint."
     }
   }

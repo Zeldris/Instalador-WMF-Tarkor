@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# galivelop-workflow v0.9.0
+# galivelop-workflow v0.10.1
 """PreToolUse hook: ask the user when a session has launched many subagents, so a loop does not burn tokens unseen,
 and deny a subagent that would run on a model in `models.disabled` (B7, below).
 
@@ -304,8 +304,6 @@ def fields_note(event):
     return missing_note(missing) if missing else None
 
 
-WORKER = "gw-worker"
-REVIEWER = "gw-reviewer"
 GENERAL = "general-purpose"
 
 
@@ -321,6 +319,7 @@ def worker_note(event):
     model, effort = own_model(tool_input), own_model(tool_input, "effort")
     root = project_root()
     agents = os.path.join(str(root), ".claude", "agents") if root is not None else None
+    WORKER, REVIEWER = config.subagent_agents(root)  # subagentWorker, subagentReviewer (E30)
     if model is None or effort is None or agents is None or not os.path.isfile(os.path.join(agents, WORKER + ".md")):
         return None
     review = (f", or `subagent_type: {REVIEWER}` for a review" if os.path.isfile(os.path.join(agents, REVIEWER + ".md"))
@@ -329,6 +328,32 @@ def worker_note(event):
             f"same `model` and `effort`{review} instead, unless it needs skills, web or MCP tools (the call's model and "
             f"effort win over the definition's; it starts without MCP tools and skills; {GENERAL} costs ~66-68k tokens just to start, retro 2026-11-11). "
             f"This reminder arrives with the tool result, so it is for the next calls")
+
+
+PROJECT_FILE_SKILLS = ("gw-orchestrate-dealer", "gw-selector")  # skills that read .claude/gw/<skill>.md "if it exists"
+
+
+def project_file_note(count):
+    """E116: on a session's first subagent call, the reminder to read the project files of the skills that say 'if it
+    exists' (a session that does not look never finds them), or None (later calls, none exists, or the
+    `subagentProjectNote` key is false)."""
+    if count != 1:
+        return None
+    root = project_root()
+    if root is None:
+        return None
+    try:
+        if config.load(root).get("subagentProjectNote", True) is not True:
+            return None
+    except (config.ConfigError, OSError, ValueError):
+        pass  # a hook must keep advising: the default (true) applies
+    found = [f".claude/gw/{name}.md" for name in PROJECT_FILE_SKILLS
+             if os.path.isfile(os.path.join(str(root), ".claude", "gw", name + ".md"))]
+    if not found:
+        return None
+    return (f"this project has {', '.join(found)}: read it before dealing or picking the rung, since "
+            f"{'it holds' if len(found) == 1 else 'they hold'} what is specific to the project "
+            f"(the skills only say 'if it exists'; subagentProjectNote in .claude/gw.json turns this reminder off)")
 
 
 def counter_path(session_id):
@@ -454,7 +479,7 @@ def main():
         else:  # "ask" (the default); "deny" was answered above, before counting
             out["permissionDecision"] = "ask"
             out["permissionDecisionReason"] = reason
-    for note in (fields_note(event), worker_note(event)):
+    for note in (fields_note(event), worker_note(event), project_file_note(count)):
         if note:
             notes.append(note)
     note = " | ".join(notes)

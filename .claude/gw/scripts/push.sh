@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# galivelop-workflow v0.9.0
+# galivelop-workflow v0.10.1
 # Pushes a branch with retries and says "pushed" only when the remote really has the commit (D94).
 #   bash push.sh [--wip] [<branch>]     (default: the current branch)
 #  - E84 `--wip`: pushes a branch whose head commit subject starts with `WIP:` without waiting for the check (the
@@ -17,6 +17,8 @@
 #    as "cannot read origin" instead of blocking for ever (no `timeout` binary needed: macOS lacks it). It runs in its
 #    own process group (`set -m`), and a timeout, Ctrl-C, TERM or the exit kill that whole group: git and the transport
 #    under it (git-remote-https, ssh), so no hung helper is left behind.
+#  - E117 `pushShowCi` (default true): after a successful push, prints the CI state of the commit origin had before it
+#    (`ci-status.py --sha`), so a red does not pass several pushes unseen. It only informs: the exit code is not changed.
 #  - Exit 0 pushed; 1 push failed; 2 usage or a missing datum (no branch, detached HEAD without argument, no origin,
 #    unreadable config), all before pushing.
 # Bash 3.2 compatible. Root from this script's path, never from $CLAUDE_PROJECT_DIR or the current directory.
@@ -64,6 +66,8 @@ if [ "$wip" -eq 1 ]; then
 else
   unset GW_PUSH_WIP  # a stray value must not skip the hook's check on a normal push
 fi
+prev="$(git rev-parse -q --verify "refs/remotes/origin/$branch^{commit}" 2>/dev/null)" || prev=""  # E117: the previous push
+show_ci="$(python3 "$config" --root "$root" get pushShowCi 2>/dev/null)" || show_ci="false"
 out="$(mktemp "${TMPDIR:-/tmp}/gw-push.XXXXXX")" || die "cannot create a temp file; free space and retry"
 
 lsout="$out.ls"
@@ -157,6 +161,20 @@ while :; do
         echo "push: warning: could not update origin/$branch or its upstream; run: git fetch origin $branch && git branch --set-upstream-to=origin/$branch $branch" >&2
     fi
     echo "push: ok: origin/$branch is at $want"
+    if [ "$show_ci" = "true" ] && [ -n "$prev" ] && [ "$prev" != "$want" ] && [ -f "$here/ci-status.py" ]; then
+      # Informs only (E117): whatever it answers, the exit code stays 0 (limited to pushLsRemoteTimeout seconds,
+      # as ciStatusTimeout defaults to 0 = no limit on its HTTP calls).
+      echo "push: CI of the previous push (${prev%"${prev#???????}"}):"
+      python3 -c '
+import subprocess, sys
+t = int(sys.argv[1]) or None
+try:
+    r = subprocess.run([sys.executable] + sys.argv[2:], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=t)
+    sys.stdout.write(r.stdout)
+except subprocess.TimeoutExpired:
+    print("ci-status.py took over %ss and was stopped (pushLsRemoteTimeout in .claude/gw.json; 0 = no limit); read it later: python3 %s --sha %s" % (t, sys.argv[2], sys.argv[-1]))
+' "$lstimeout" "$here/ci-status.py" --root "$root" --sha "$prev" 2>&1 | sed 's/^/push:   /' || true
+    fi
     exit 0
   fi
   if [ "$code" -eq 0 ]; then

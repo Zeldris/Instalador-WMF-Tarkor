@@ -14,7 +14,7 @@ cada commit.**
 | **Ramas de trabajo** | Cada sesión, su rama con su fila «Tarea en curso» (`QA-136` de Tarkor): `claude/installer-docs-review-09e7vs` (rehecha desde `main` el 2026-10-26). Las skills, ganchos y `settings.json` de `.claude/` van versionados con `git add` normal; a `main` se pasa **por pull request**. |
 | **Último commit en `main`** | Fusión del PR #16 (2026-11-12, `5d3fcf3`): `INS-44`, `INS-45` e `INS-57` (borrar datos al desinstalar en Windows y Linux, hoja de estilos), con la confirmación de la usuaria y el CI de GitHub en verde. |
 | **Hito** | Fase 0 del [plan](../05-plan-de-trabajo.md): faltan `INS-7` y `INS-8` (necesitan la Steam Deck o un Windows). La fase 2 (SQLite) no está en el juego: su PR #1 se cerró sin fusionar y se rehace en `INS-60`. |
-| **Tarea en curso · `claude/installer-docs-review-09e7vs`** | FLU-18: /gw-update de 0.9.0 a 0.10.1. Hecho: main traído, simulación de apply.py y preguntas Q-9 a Q-11 a la usuaria. Falta: su respuesta, apply.py --update, fusionar AGENTS.md/CLAUDE.md, REVIEW.md, doctor y las tres fases. |
+| **Tarea en curso · `claude/installer-docs-review-09e7vs`** | FLU-18: flujo en v0.10.1 (apply.py --update, REVIEW.md con dos reglas, AGENTS.md y CLAUDE.md fusionados; check en verde). Falta: CI de la subida y las tres fases antes de main (code-review de lo fusionado a mano, opt-tokens y retro, reviewed.sh y PR). |
 | **Tarea en curso · `claude/gw-update-0.8.0`** | Al fusionarse, rama terminada: no queda nada pendiente en ella. |
 | **Tarea en curso · `claude/flu-13-ledger-ci`** | Rama abandonada sin fusionar: `FLU-13` la cerró `FLU-15` (v0.8.2 del flujo). |
 | **Tarea en curso · `claude/gw-update-0.8.1`** | Al fusionarse, rama terminada: no queda nada pendiente en ella. |

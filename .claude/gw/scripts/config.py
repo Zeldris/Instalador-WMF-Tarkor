@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# galivelop-workflow v0.9.0
+# galivelop-workflow v0.10.1
 """The only reader of a project's .claude/gw.json (one fact, one place).
 
 Validates the config against schema/gw.schema.json (a stdlib validator for the subset the schema uses) and fills the
@@ -60,6 +60,7 @@ CONFIG_REL = Path(".claude") / "gw.json"
 LOCAL_REL = Path(".claude") / "gw.local.json"
 LOCAL_KEYS = {"privateNames": "names that must never reach the repo (private repos, people, places)",
               "allowEmails": "e-mail addresses private-check.py lets through, on top of privateCheck.allowEmails",
+              "allowPatterns": "regexes private-check.py lets through, on top of privateCheck.allowPatterns",
               "anonymize": "private name (any spelling) -> the public alias harvest.py prints instead, "
                            "private-project-N; its names count as privateNames too"}
 ALIAS = re.compile(r"^private-project-\d+$")
@@ -316,7 +317,7 @@ def validate(value, schema, path="$"):
         if len(value) < schema.get("minLength", 0):
             errors.append(f"{path}: must not be empty")
         if "pattern" in schema and not re.search(schema["pattern"], value):
-            errors.append(f"{path}: {value!r} does not match {schema['pattern']}")
+            errors.append(f"{path}: {value!r} " + schema.get("errorMessage", f"does not match {schema['pattern']}"))
     if isinstance(value, list):
         if len(value) < schema.get("minItems", 0):
             errors.append(f"{path}: needs at least {schema['minItems']} item(s)")
@@ -335,6 +336,8 @@ def validate(value, schema, path="$"):
             if key not in value:
                 errors.append(f"{path}: missing required key '{key}'")
         for key, item in value.items():
+            if "propertyNames" in schema:  # D181: e.g. a path key must stay inside the repo
+                errors += validate(key, schema["propertyNames"], f"{path} key")
             if key in props:
                 errors += validate(item, props[key], f"{path}.{key}")
             elif isinstance(schema.get("additionalProperties"), dict):
@@ -434,6 +437,8 @@ def _bounded_section(config, key):
     given = given if isinstance(given, dict) else {}
     out = {}
     for k, prop in props.items():
+        if prop.get("type") != "integer":
+            continue  # a list or object key has its own accessor (handoff())
         v = given.get(k, prop["default"])
         ok = (isinstance(v, int) and not isinstance(v, bool) and v >= prop.get("minimum", v)
               and v <= prop.get("maximum", v))
@@ -449,7 +454,7 @@ def recover(config):
 
 
 def handoff(config):
-    """The `handoff` key (A13) as a dict (rowLimit, cellLimit, cellHardLimit, doneItems, lockWait): the log size rules and the lock wait of
+    """The `handoff` key (A13) as a dict (rowLimit, cellLimit, cellHardLimit, doneItems, lockWait, freeRows, closedText): the log size rules and the lock wait of
     handoff.py (cellHardLimit 0 = off, D96); an invalid value gives the schema default. A cellHardLimit the project
     did not set never sits below its cellLimit: the default hard cap rises to cellLimit, so a project that only raised
     cellLimit keeps a valid config and a hard cap at or above its warning."""
@@ -457,6 +462,15 @@ def handoff(config):
     given = config.get("handoff")
     if not (isinstance(given, dict) and "cellHardLimit" in given) and 0 < sizes["cellHardLimit"] < sizes["cellLimit"]:
         sizes["cellHardLimit"] = sizes["cellLimit"]
+    props = _schema()["properties"]["handoff"]["properties"]
+    free = given.get("freeRows") if isinstance(given, dict) else None
+    sizes["freeRows"] = (list(free) if isinstance(free, list) and free and all(isinstance(x, str) and x for x in free)
+                         else list(props["freeRows"]["default"]))
+    texts = dict(props["closedText"]["default"])  # E30 (A3): a language the project gives replaces that one only
+    given_texts = given.get("closedText") if isinstance(given, dict) else None
+    if isinstance(given_texts, dict):
+        texts.update({k: v for k, v in given_texts.items() if isinstance(k, str) and isinstance(v, str) and v})
+    sizes["closedText"] = texts
     return sizes
 
 
@@ -631,7 +645,7 @@ def author_check(root, patterns):
 
 
 def harvest(config):
-    """The `harvest` key (A13) as a dict (ideaChars, commitsShown): the sizes harvest.py prints; an invalid value gives
+    """The `harvest` key (A13) as a dict (ideaChars, commitsShown sizes; retroAlias behavior, E29: retros printed as retro-<date>-<n>); an invalid value gives
     the schema default."""
     return _bounded_section(config, "harvest")
 
@@ -671,6 +685,26 @@ def ci_green_conclusions(config):
     return _string_list_key(config, "ciGreenConclusions")
 
 
+def ci_wait_timeout(config):
+    """The `ciWaitTimeout` key (E108): seconds `ci-status.py --wait` polls a pending CI before giving up."""
+    return _int_key(config, "ciWaitTimeout")
+
+
+def ci_wait_interval(config):
+    """The `ciWaitInterval` key (E108): seconds between two polls of `ci-status.py --wait`."""
+    return _int_key(config, "ciWaitInterval")
+
+
+def ci_wait_none_grace(config):
+    """The `ciWaitNoneGrace` key (E121): seconds `ci-status.py --wait` waits for a commit no CI has reported on."""
+    return _int_key(config, "ciWaitNoneGrace")
+
+
+def ci_wait_errors(config):
+    """The `ciWaitErrors` key (E121): consecutive failed polls of `ci-status.py --wait` that make it give up."""
+    return _int_key(config, "ciWaitErrors")
+
+
 def ci_status_timeout(config):
     """The `ciStatusTimeout` key (A13): seconds a gh or curl call of ci-status.py may take (0 = no limit)."""
     return _int_key(config, "ciStatusTimeout")
@@ -705,9 +739,24 @@ def ci_system_commands(config):
     return list(prop["default"])
 
 
+def ci_local_pass_env(config):
+    """The `ciLocalPassEnv` key (E28 D4): the extra variable names of this shell that ci-local.py passes to each
+    `run:` step on top of its minimal environment; a bad value gives the default (none), never the whole environment."""
+    given = config.get("ciLocalPassEnv")
+    if isinstance(given, list) and all(isinstance(x, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", x)
+                                       for x in given):
+        return list(given)
+    return list(_schema()["properties"]["ciLocalPassEnv"]["default"])
+
+
 def doctor_scan_bytes(config):
     """The `doctorScanBytes` key (A13): the size under which doctor.py reads a file that a `check` command names."""
     return _int_key(config, "doctorScanBytes")
+
+
+def apply_fetch_timeout(config):
+    """The `applyFetchTimeout` key (E121): seconds apply.py waits for `git fetch` of a workflow tag (0 = no limit)."""
+    return _int_key(config, "applyFetchTimeout")
 
 
 def apply_diff_lines(config):
@@ -718,6 +767,22 @@ def apply_diff_lines(config):
 def stale_refs_paths(config):
     """The `staleRefsPaths` key (A13): the globs of the tracked files md-links.py scans for `staleRefs`."""
     return _string_list_key(config, "staleRefsPaths")
+
+
+def runnable_commands(config):
+    """E30 (A1): the `runnableCommands` key, the programs a `## Verification` command may start with (an invalid value
+    gives the schema default)."""
+    return _string_list_key(config, "runnableCommands")
+
+
+def release_tag_pattern(config):
+    """E30 (A8): the `releaseTagPattern` key, the glob of `git tag --list` for the release tags (an invalid value, or
+    one starting with `-` that git would read as an option, gives the schema default)."""
+    prop = _schema()["properties"]["releaseTagPattern"]
+    given = config.get("releaseTagPattern")
+    if isinstance(given, str) and re.fullmatch(prop["pattern"], given):
+        return given
+    return prop["default"]
 
 
 def gitignore_stacks(config):
@@ -732,6 +797,35 @@ def gitignore_stacks(config):
                           f"{given!r}; fix it in {CONFIG_REL} (e.g. [\"python\"]) and validate: "
                           f"python3 scripts/config.py validate")
     return list(given)
+
+
+def gitignore_stack_markers(config):
+    """The `gitignoreStackMarkers` key (E30): {stack: [root file names]}, what apply.py --init looks for to detect the
+    stacks when `gitignoreStacks` is empty. Fails closed on anything but an object of known stacks with lists of names."""
+    schema = _schema()["properties"]
+    known = schema["gitignoreStacks"]["items"]["enum"]
+    given = config.get("gitignoreStackMarkers", schema["gitignoreStackMarkers"]["default"])
+    if (not isinstance(given, dict) or not all(k in known for k in given)
+            or not all(isinstance(v, list) and all(isinstance(x, str) and x for x in v) for v in given.values())):
+        raise ConfigError(f"gitignoreStackMarkers must be an object of stacks ({', '.join(known)}) with lists of file "
+                          f"names, got {given!r}; fix it in {CONFIG_REL} and validate: python3 scripts/config.py validate")
+    return {k: list(v) for k, v in given.items()}
+
+
+def whole_read_commands(config):
+    """The `wholeReadCommands` key (E30): the commands whole-read.py takes for a whole read; the schema default when
+    absent or not a list of names (the hook only advises, so it never fails on this)."""
+    return _string_list_key(config, "wholeReadCommands")
+
+
+def gitignore_common(config):
+    """The `gitignoreCommon` key (E28, C4): whether apply.py --init's .gitignore block starts with the common fragment
+    (templates/gitignore/common.gitignore: .env, .env.*, .claude/settings.local.json). Fails closed on a non-boolean."""
+    given = config.get("gitignoreCommon", _schema()["properties"]["gitignoreCommon"]["default"])
+    if not isinstance(given, bool):
+        raise ConfigError(f"gitignoreCommon must be true or false, got {given!r}; fix it in {CONFIG_REL} and "
+                          f"validate: python3 scripts/config.py validate")
+    return given
 
 
 def instruction_lines(config):
@@ -756,6 +850,12 @@ def questions_path(config):
     return _section(config, "questions")["path"]
 
 
+def questions(config):
+    """The `questions` key as a dict (path, isCodeTimeout) (C1, E30): the questions file and the seconds the git/is-code.sh
+    calls of questions-guard.py may take."""
+    return _section(config, "questions")
+
+
 def modes(config):
     """The `modes` key as a dict (careful, questions, carefulExempt, carefulWorktrees) (C8, C6): on/off switches of the workflow's opt-out hooks."""
     return _section(config, "modes")
@@ -774,6 +874,22 @@ def scope_guard(config):
     out = _section(config, "scopeGuard")
     mode = out["mode"]
     out["effective"] = ("block" if modes(config)["questions"] else "warn") if mode == "auto" else mode
+    return out
+
+
+def doctor_timeouts(config):
+    """The `doctor.timeoutSeconds` key (E30) as a dict (scout, imagemagick, gh): the seconds each external call of
+    doctor.py may take; a missing or invalid value (or `{}`, an unreadable config) gives the schema default."""
+    props = _schema()["properties"]["doctor"]["properties"]["timeoutSeconds"]["properties"]
+    given = config.get("doctor")
+    given = given.get("timeoutSeconds") if isinstance(given, dict) else None
+    given = given if isinstance(given, dict) else {}
+    out = {}
+    for k, prop in props.items():
+        v = given.get(k, prop["default"])
+        ok = (isinstance(v, int) and not isinstance(v, bool) and v >= prop.get("minimum", v)
+              and v <= prop.get("maximum", v))
+        out[k] = v if ok else prop["default"]
     return out
 
 
@@ -797,6 +913,23 @@ def metrics(config):
         given = out[key] if isinstance(out[key], dict) else {}
         out[key] = {k: given.get(k, p["default"]) for k, p in props[key]["properties"].items()}
     return out
+
+
+def cache_ignore_default(config, schema=None):
+    """B63: the `checkCacheIgnore` a config gets when it does not set the key: the path of `metrics.ledger` (the
+    token ledger hooks append on their own), so a project that moves the ledger keeps it out of the check-cache key.
+    A ledger outside the repo (absolute, with a drive letter or with `..`) is not a tracked file: none. Windows
+    separators count as `/`, the way git names the path."""
+    props = (schema or _schema())["properties"]["metrics"]["properties"]
+    given = config.get("metrics") if isinstance(config.get("metrics"), dict) else {}
+    ledger = given.get("ledger", props["ledger"]["default"])
+    ledger = ledger.strip().replace("\\", "/") if isinstance(ledger, str) else ""
+    if not ledger or re.match(r"[A-Za-z]:", ledger):
+        return []
+    rel = posixpath.normpath(ledger)
+    if rel in (".", "..") or rel.startswith(("/", "../")):
+        return []
+    return [rel]
 
 
 def models(config):
@@ -848,6 +981,72 @@ def workflow_clone(config):
     if isinstance(given, str) and given:
         return given
     return _schema()["properties"]["workflowClone"]["default"]
+
+
+def workflow_clone_candidates(root, config):
+    """B48: the folders a project looks for its workflow clone in, in order: `workflowClone` (relative to `root`), then
+    each `workflowCloneAlso` template (`{owner}` and `{repo}` come from `workflowRepository`; relative ones to `root`),
+    e.g. the layout the cloud gives an added repo, `/home/user/<owner>/<repo>`. Each is resolved without caring about
+    letter case, so `/home/user/zeldris/galivelop-workflow` matches `Zeldris/Galivelop-workflow`."""
+    parts = [p for p in _repo_path(workflow_repository(config)).split("/") if p]
+    repo = parts[-1] if parts else ""
+    owner = parts[-2] if len(parts) > 1 else ""
+    given = config.get("workflowCloneAlso")
+    alts = given if isinstance(given, list) else _schema()["properties"]["workflowCloneAlso"]["default"]
+    seen, out = set(), []
+    for tpl in [workflow_clone(config)] + [a for a in alts if isinstance(a, str) and a]:
+        cand = _ci_resolve(Path(root) / tpl.replace("{owner}", owner).replace("{repo}", repo))
+        if str(cand) not in seen and _owned(cand):
+            seen.add(str(cand))
+            out.append(cand)
+    return out
+
+
+def _repo_path(url):
+    """B48: `owner/repo` of a repository URL: without scheme and host (`https://host/`, `ssh://user@host/` or
+    `user@host:`) nor a trailing `.git`."""
+    url = url.strip().rstrip("/")
+    url = re.sub(r"^[a-zA-Z][a-zA-Z0-9+.-]*://[^/]*/?", "", url)
+    url = re.sub(r"^[^/@:]+@[^/:]+:", "", url)
+    return re.sub(r"\.git$", "", url)
+
+
+def _owned(path):
+    """B48: False for an existing folder owned by another account (a shared `/home/user` must not hand us someone
+    else's scripts to run); True where there is no `os.getuid` (Windows) or the folder does not exist."""
+    getuid = getattr(os, "getuid", None)
+    if getuid is None:
+        return True
+    try:
+        return path.stat().st_uid == getuid()
+    except OSError:
+        return True
+
+
+def _ci_resolve(path):
+    """`path` made absolute, each component matched against the folder's real entries ignoring case (exact first)."""
+    path = Path(os.path.abspath(path))
+    cur = Path(path.anchor)
+    for name in path.parts[1:]:
+        nxt = cur / name
+        if not nxt.exists() and cur.is_dir():
+            try:
+                hit = next((e for e in sorted(os.listdir(cur)) if e.lower() == name.lower()), None)
+            except OSError:
+                hit = None
+            if hit:
+                nxt = cur / hit
+        cur = nxt
+    return cur
+
+
+def find_workflow_clone(root, config, version=None):
+    """B48: the first candidate of `workflow_clone_candidates` that is the workflow repo (and, with `version`, at that
+    version); None when there is none."""
+    for cand in workflow_clone_candidates(root, config):
+        if is_workflow(cand) and (version is None or plugin_field(cand, "version") == version):
+            return cand
+    return None
 
 
 def workflow_repository(config):
@@ -948,6 +1147,23 @@ def whole_read_short_lines(config):
     return _schema()["properties"]["wholeReadShortLines"]["default"]
 
 
+def roadmap_edit_guard(config):
+    """The `roadmapEditGuard` key (E123): what whole-read.py does with a Bash command that edits a `roadmapFiles` file
+    in place (`sed -i`, `perl -i`): "deny", "warn" or "off"; the schema default when absent or invalid."""
+    given = config.get("roadmapEditGuard")
+    prop = _schema()["properties"]["roadmapEditGuard"]
+    return given if given in prop["enum"] else prop["default"]
+
+
+def roadmap_destination_words(config):
+    """The `roadmapDestinationWords` key (E125): the phrases that, right before a backticked version in a roadmap task
+    cell, name it as the row's destination (roadmap.py list); the schema default when absent or invalid."""
+    given = config.get("roadmapDestinationWords")
+    if isinstance(given, list) and given and all(isinstance(w, str) and w.strip() for w in given):
+        return given
+    return list(_schema()["properties"]["roadmapDestinationWords"]["default"])
+
+
 def hook_stdin_wait(root=None):
     """The `hookStdinWait` key (A13): seconds a hook waits for its event JSON on stdin. A hook reads stdin before it
     knows whether the config is usable, so a missing, unreadable or invalid config (or value) gives the schema
@@ -968,6 +1184,26 @@ def hook_stdin_wait(root=None):
 def schema_default(key):
     """The schema default of the top-level key `key` (the only place the defaults live)."""
     return _schema()["properties"][key]["default"]
+
+
+def int_setting(root, *path):
+    """E30: the integer at `path` (a top-level key, then inner keys: ("configGuard", "gitTimeout")) of the project's
+    config, for a script that must keep running when the config is unreadable (a guard hook, a git time limit): a
+    missing, unreadable or invalid config, or a value outside the schema's minimum and maximum, gives the schema
+    default, never an error (`config.py validate` and `load` are what reject the bad value)."""
+    node = _schema()["properties"][path[0]]
+    for key in path[1:]:
+        node = node["properties"][key]
+    default = node["default"]
+    try:
+        given = load(root)
+        for key in path:
+            given = given[key]
+    except (ConfigError, OSError, ValueError, KeyError, TypeError):
+        return default
+    ok = (isinstance(given, int) and not isinstance(given, bool) and given >= node.get("minimum", given)
+          and given <= node.get("maximum", given))
+    return given if ok else default
 
 
 SUBAGENT_KEYS = ("subagentCap", "subagentCapStep", "subagentCounterStaleDays", "subagentTranscriptBytes",
@@ -996,8 +1232,24 @@ def subagent_settings(root=None):
     return out
 
 
+def subagent_agents(root=None):
+    """E30: (worker, reviewer), the agent names subagent-cap.py advises (subagentWorker, subagentReviewer); a hook must
+    keep advising, so a config it cannot read, or a value that does not fit its schema, gives the schema defaults."""
+    out = []
+    try:
+        conf = load(root)
+    except (ConfigError, OSError, ValueError):
+        conf = {}
+    for key in ("subagentWorker", "subagentReviewer"):
+        prop = _schema()["properties"][key]
+        given = conf.get(key)
+        ok = isinstance(given, str) and re.match(prop["pattern"], given)
+        out.append(given if ok else prop["default"])
+    return tuple(out)
+
+
 def stop_severity(config):
-    """The `stopSeverity` key (A13) as a dict (unpushed, logRequired), each "block" or "warn"."""
+    """The `stopSeverity` key (A13) as a dict (unpushed, logRequired, ciPending), each "block" or "warn" (ciPending also "off")."""
     return _section(config, "stopSeverity")
 
 
@@ -1053,6 +1305,7 @@ def decisions_file(config):
 
 # What Python re and grep -E do not share (A13): shorthand classes and word boundaries, extension groups, POSIX classes,
 # backreferences. agentSignaturePatterns reach both engines, so they are limited to the common subset.
+ERE_UNSAFE = re.compile(r"\\[dDsSwWbBAZz<>`'1-9]|\(\?")  # Python-only escapes and groups: grep -E never matches them
 SHARED_REGEX_UNSAFE = re.compile(r"\\[dDsSwWbBAZz<>`'1-9]|\(\?|\[\[:|\[\^?\[:")
 
 
@@ -1133,6 +1386,21 @@ def semantic_errors(config):
             re.compile(rx)
         except re.error as exc:
             errors.append(f"$.changeSize.{key}[{where!r}]: {rx!r} is not a valid regex ({exc})")
+    private = config.get("privateCheck") if isinstance(config.get("privateCheck"), dict) else {}
+    checked = [(f"patterns[{i}].regex", e["regex"]) for i, e in enumerate(private.get("patterns") or [])
+               if isinstance(e, dict) and isinstance(e.get("regex"), str)]
+    checked += [(f"allowPatterns[{i}]", rx) for i, rx in enumerate(private.get("allowPatterns") or []) if isinstance(rx, str)]
+    checked += [(f"keyFormats[{i}]", rx) for i, rx in enumerate(private.get("keyFormats") or []) if isinstance(rx, str)]
+    for where, rx in checked:
+        try:
+            re.compile(rx)
+        except re.error as exc:
+            errors.append(f"$.privateCheck.{where}: {rx!r} is not a valid regex ({exc})")
+            continue
+        if where.startswith("keyFormats") and (m := ERE_UNSAFE.search(rx)):  # the pre-commit hook runs it with grep -E
+            errors.append(f"$.privateCheck.{where}: {rx!r} uses {m.group(0)!r}, which grep -E (the pre-commit hook) does not "
+                          "read like Python re, so the secret would be committed; write it as POSIX ERE: "
+                          "[0-9] instead of \\d, [A-Za-z0-9_] instead of \\w, [ \\t] instead of \\s, no (?...) groups")
     for i, rx in enumerate(config.get("fullCheckPaths") or []):
         if isinstance(rx, str):
             try:
@@ -1214,6 +1482,8 @@ def with_defaults(config, schema, exists=None, follow_moves=False):
             if old and exists is not None and not exists(value) and exists(old):
                 value = legacy[key] = old
             filled[key] = value
+    if "checkCacheIgnore" not in config and "checkCacheIgnore" in schema.get("properties", {}):
+        filled["checkCacheIgnore"] = cache_ignore_default(filled, schema)  # B63: follows metrics.ledger
     if legacy:
         filled["_legacy"] = legacy
     return filled
@@ -1336,7 +1606,7 @@ def _commit(root, rev):
 
 
 PROFILE_DENIED = ("$schema", "version", "schemaVersion", "profiles", "languages", "agentsSkillsDir", "projectSkillPrefix",
-                  "gitignoreStacks", "ciInstall", "ciPython", "ciNodeDirs", "ciRustDirs", "ciKeepSteps", "ciOnPush",
+                  "gitignoreStacks", "gitignoreCommon", "ciInstall", "ciPython", "ciNodeDirs", "ciRustDirs", "ciKeepSteps", "ciOnPush",
                   "actionlintVersion", "front")
 PROFILE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 EMAIL_HASH = re.compile(r"^[0-9a-f]{64}$")
@@ -1512,56 +1782,82 @@ def load(root=None, rev=None, paths_at=None, profiles=True):
     return config
 
 
-def load_local(root):
-    """The local file .claude/gw.local.json of `root` as {"privateNames": [...], "allowEmails": [...], "anonymize":
-    {name: alias}}, or None when it does not exist. The names of `anonymize` are added to privateNames, so they are
+def load_local(root, env_name=None):
+    """The local list of `root`: the file .claude/gw.local.json, else (E29, cloud containers, where the file never
+    exists) the same JSON object in the environment variable `env_name` (privateCheck.localEnv, default GW_LOCAL_JSON;
+    an unset or empty variable is no list). The file wins when both exist. As {"privateNames": [...], "allowEmails": [...], "allowPatterns": [...], "anonymize":
+    {name: alias}}, or None when neither exists. The names of `anonymize` are added to privateNames, so they are
     written once and private-check.py checks them too. Raises ConfigError (fail closed) when it is not a JSON object
-    with only the LOCAL_KEYS: privateNames and allowEmails lists of non-empty strings, anonymize an object that maps
+    with only the LOCAL_KEYS: privateNames, allowEmails and allowPatterns (valid regexes) lists of non-empty strings, anonymize an object that maps
     non-empty names to aliases private-project-N."""
     path = Path(root) / LOCAL_REL
-    if not path.is_file():
-        return None
+    raw = None
+    if path.is_file():
+        source = str(path)
+    else:
+        env_name = env_name or _schema()["properties"]["privateCheck"]["default"]["localEnv"]
+        raw = os.environ.get(env_name, "")
+        if not raw.strip():
+            return None
+        source = f"${env_name}"
     fix = (f"fix it (a JSON object with {', '.join(sorted(LOCAL_KEYS))}: lists of strings, and anonymize "
            f'{{"<name>": "private-project-N"}}) and check: python3 {HERE / "config.py"} --root {root} local')
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8") if raw is None else raw)
     except json.JSONDecodeError as exc:
-        raise ConfigError(f"{path}: invalid JSON at line {exc.lineno}: {exc.msg}; {fix}")
+        raise ConfigError(f"{source}: invalid JSON at line {exc.lineno}: {exc.msg}; {fix}")
     except (OSError, UnicodeDecodeError) as exc:
-        raise ConfigError(f"{path}: cannot read it ({exc}); {fix}")
+        raise ConfigError(f"{source}: cannot read it ({exc}); {fix}")
     if not isinstance(data, dict):
-        raise ConfigError(f"{path}: expected a JSON object, got {type(data).__name__}; {fix}")
+        raise ConfigError(f"{source}: expected a JSON object, got {type(data).__name__}; {fix}")
     out = {}
     for key, value in data.items():
         if key not in LOCAL_KEYS:
-            raise ConfigError(f"{path}: unknown key '{key}' (allowed: {', '.join(sorted(LOCAL_KEYS))}); {fix}")
+            raise ConfigError(f"{source}: unknown key '{key}' (allowed: {', '.join(sorted(LOCAL_KEYS))}); {fix}")
         if key == "anonymize":
             if not isinstance(value, dict) or not all(k.strip() and isinstance(v, str) and ALIAS.match(v)
                                                       for k, v in value.items()):
-                raise ConfigError(f"{path}: 'anonymize' must map non-empty names to aliases private-project-N "
+                raise ConfigError(f"{source}: 'anonymize' must map non-empty names to aliases private-project-N "
                                   f"(N a number); {fix}")
             out[key] = dict(value)
             continue
         if not isinstance(value, list) or not all(isinstance(v, str) and v.strip() for v in value):
-            raise ConfigError(f"{path}: '{key}' must be a list of non-empty strings; {fix}")
+            raise ConfigError(f"{source}: '{key}' must be a list of non-empty strings; {fix}")
+        if key == "allowPatterns":
+            for regex in value:
+                try:
+                    re.compile(regex)
+                except re.error as exc:
+                    raise ConfigError(f"{source}: 'allowPatterns': {regex!r} is not a valid regex ({exc}); {fix}")
         out[key] = list(value)
     out.setdefault("privateNames", [])
     out.setdefault("allowEmails", [])
+    out.setdefault("allowPatterns", [])
     out.setdefault("anonymize", {})
     out["privateNames"] += [name for name in out["anonymize"] if name not in out["privateNames"]]
     return out
 
 
 def private_check(config):
-    """The `privateCheck` key as {"emails": bool, "allowEmails": [...], "maxHits": int} with its defaults, or None when
+    """The `privateCheck` key as {"emails": bool, "allowEmails": [...], "maxHits": int, "localEnv": str,
+    "requireNames": "protected"|"always"|"never",
+    "patterns": [{"name", "regex"}], "allowPatterns": [regex], "keyFormats": [regex], "secretNames": [word],
+    "allowDomains": [domain]} with its defaults (each list replaces its default), or None when
     it is false (private-check.py off)."""
     value = config.get("privateCheck", True)
     if value is False:
         return None
     value = value if isinstance(value, dict) else {}
-    max_hits = _schema()["properties"]["privateCheck"]["default"]["maxHits"]
+    default = _schema()["properties"]["privateCheck"]["default"]
     return {"emails": value.get("emails", True), "allowEmails": list(value.get("allowEmails") or []),
-            "maxHits": value.get("maxHits", max_hits)}
+            "maxHits": value.get("maxHits", default["maxHits"]),
+            "localEnv": value.get("localEnv", default["localEnv"]),
+            "requireNames": value.get("requireNames", default["requireNames"]),
+            "patterns": list(value.get("patterns", default["patterns"])),
+            "allowPatterns": list(value.get("allowPatterns", default["allowPatterns"])),
+            "keyFormats": list(value.get("keyFormats", default["keyFormats"])),
+            "secretNames": list(value.get("secretNames", default["secretNames"])),
+            "allowDomains": list(value.get("allowDomains", default["allowDomains"]))}
 
 
 def related_commands(config, kind, files, deleted=(), skipped=None):
@@ -1711,6 +2007,9 @@ def main(argv=None):
     sb.add_argument("--prefix", action="store_true", help="print the prefix as it is applied ('' = off) and exit 0")
     sc = sub.add_parser("spike-check", help="exit 1 when a commit on stdin comes from an exploration branch (C12)")
     sc.add_argument("--commits", required=True, help="'-': the commits on stdin, one sha per line")
+    ph = sub.add_parser("private-hook", help="a privateCheck field the pre-commit hook reads: maxHits, keyFormats or "
+                                              "secretNames (E30; one item per line; the defaults when privateCheck is true or false)")
+    ph.add_argument("field", choices=("maxHits", "keyFormats", "secretNames"))
     get = sub.add_parser("get")
     get.add_argument("key", help="top-level key, or dotted (relatedTests.fast)")
     get.add_argument("--json", action="store_true")
@@ -1750,10 +2049,19 @@ def main(argv=None):
         return 0
     if args.command == "local":
         try:
-            print(json.dumps(load_local(config["_root"]), ensure_ascii=False))
+            settings = private_check(config)
+            print(json.dumps(load_local(config["_root"], settings["localEnv"] if settings else None),
+                             ensure_ascii=False))
         except ConfigError as exc:
             print(f"gw config: {exc}", file=sys.stderr)
             return 2
+        return 0
+    if args.command == "private-hook":
+        settings = private_check(config) or private_check({})
+        value = settings[args.field]
+        if args.field == "secretNames":  # the hook's NAME pattern is case-sensitive ERE: each letter as [Xx]
+            value = ["".join(f"[{c.upper()}{c.lower()}]" if c.isalpha() else c for c in word) for word in value]
+        _print_value(value, False)
         return 0
     if args.command == "author-check":
         if args.commits:

@@ -77,21 +77,27 @@ file (format: header of scripts/questions.py). Answer by number: `questions.py a
 
 ## Q-9
 - Refs:
-- Status: open
+- Status: answered
 - Asked: 2026-12-03
 - Question: Actualizar los archivos del flujo de 0.9.0 a 0.10.1 con apply.py --update (toca .claude/settings.json y .githooks/)
 - Recommendation: ok: correr apply.py --update (88 archivos del flujo sin ediciones locales, .claude/gw.json y .claude/settings.json con la guarda de PR ampliada a push_files/create_or_update_file/delete_file, y .githooks/)
+- Answer: ok
+- Answered: 2026-12-03
 
 ## Q-10
 - Refs:
-- Status: open
+- Status: answered
 - Asked: 2026-12-03
 - Question: Traer a REVIEW.md las dos reglas nuevas de la plantilla
 - Recommendation: ok: añadir a REVIEW.md las dos reglas nuevas (tiempo límite que mata el grupo de procesos; test que no depende de que exista lo que comprueba) y subir la marca a v0.10.1
+- Answer: ok
+- Answered: 2026-12-03
 
 ## Q-11
 - Refs:
-- Status: open
+- Status: answered
 - Asked: 2026-12-03
 - Question: Fusionar las propuestas de AGENTS.md y CLAUDE.md
 - Recommendation: ok: fusionar AGENTS.md.gw-new y CLAUDE.md.gw-new bloque a bloque conservando las reglas del proyecto; te enseño la tabla antes de aplicar
+- Answer: ok
+- Answered: 2026-12-03

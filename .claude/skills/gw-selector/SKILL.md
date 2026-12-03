@@ -4,7 +4,7 @@ description: Pick the skill and models for the task that is starting. Use at the
 license: MIT
 compatibility: Claude Code or any Agent Skills agent; reads keys of .claude/gw.json through config.py when present
 metadata:
-  version: "0.9.0"
+  version: "0.10.1"
   source: "Galivelop workshop; generalised from the Tarkor, installer and portal selectors"
 ---
 
@@ -101,6 +101,8 @@ do the case without it and say so.
   else in the state section; text after the number is free. `handoff.py` defines the format and `recover.py --state`
   reads it and, over the budget, warns. Going over the budget is the signal to deal more work out with
   `gw-orchestrate-dealer`, not to keep going.
+- **Input document of a design:** when the user gives the document a design starts from, read it whole, once (not by
+  pieces: ranges re-read the same text and cost more); then work from what you took.
 - **Design references:** if `.claude/gw.json` lists `designReferences`, design rows contrast each proposal with them
   and name the source (see `grilling`).
 - Decisions reached in a design session go to the project's plan or log (`log` in the config); glossary terms to

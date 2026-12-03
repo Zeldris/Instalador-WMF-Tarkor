@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# galivelop-workflow v0.9.0
+# galivelop-workflow v0.10.1
 # Git pre-commit hook (copied into projects as .githooks/pre-commit; enable with: git config core.hooksPath .githooks).
 #   - No secrets in a commit: by file (.env except .env.example/.sample/.template, *.pem, *.key, *.p12, *.pfx, *.jks,
 #     id_rsa and friends, .netrc, and the local private list .claude/gw.local.json) and by added content (well-known
@@ -114,12 +114,41 @@ if [ -n "$bad_files" ]; then
 fi
 
 added="$(diff_of -U0 --no-renames --diff-filter=ACMR | grep -E '^\+' | grep -vE '^\+\+\+ ' | grep -v 'gw-allow-secret' || true)"
+# E30: privateCheck.maxHits (hits printed per detector) and privateCheck.keyFormats / secretNames, which only ADD to the
+# built-in detectors below (those cannot be removed). The values come from the config; a config that cannot be read warns and falls back to the
+# defaults (the built-in detectors still run, as for authorDeny above); a regex grep rejects fails closed.
+if [ -d "$root/.claude/gw/scripts" ]; then scripts="$root/.claude/gw/scripts"; else scripts="$root/scripts"; fi
+[ -f "$scripts/config.py" ] || { echo "pre-commit: $scripts/config.py is missing; reinstall the workflow scripts: /gw-update" >&2; exit 1; }
+private_cfg_ok=1
+if ! python3 "$scripts/config.py" --root "$root" private-hook maxHits >/dev/null 2>&1; then  # once, outside the $(...) below
+  private_cfg_ok=0
+  echo "pre-commit: WARNING: cannot read the privateCheck settings from .claude/gw.json; the built-in secret detectors still run, without maxHits/keyFormats/secretNames. Fix it: python3 $scripts/config.py --root $root validate" >&2
+fi
+private_hook() {  # private_hook <field> <default>: that privateCheck field, one item per line; the default when the config cannot be read
+  if [ "$private_cfg_ok" = 1 ]; then
+    python3 "$scripts/config.py" --root "$root" private-hook "$1" 2>/dev/null && return 0
+  fi
+  printf '%s\n' "$2"
+}
+max_hits="$(private_hook maxHits 10)"
+case "$max_hits" in ''|*[!0-9]*|0) echo "pre-commit: privateCheck.maxHits in .claude/gw.json is not a whole number above 0 ('$max_hits'); fix it: python3 $scripts/config.py --root $root validate" >&2; exit 1 ;; esac
+extra_formats="$(private_hook keyFormats "")"
+extra_names="$(private_hook secretNames "")"
 # Prefixes that identify a key by themselves match anywhere, even glued to a letter or digit ("\nsk-ant-…", "a%3DAKIA…",
 # "1AKIA…"). Only the generic sk-… and [rs]k_live_… need a left edge, so a word that merely ends in them (musk-tells-…,
 # task-…, disk-…) is not taken for a key. For them a digit, an escaped \n/\r/\t or a %XX before the key counts as an
 # edge too ("\nsk-or-v1-…", "a%3Dsk_live_…", "1sk-…"); sk-ant-/sk-proj-/sk-svcacct- match glued to anything.
 KEY_FORMATS='-----BEGIN [A-Z ]*PRIVATE KEY-----|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}|xox[abposr]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{35}|sk-(ant|proj|svcacct)-[A-Za-z0-9_-]{20,}|gsk_[A-Za-z0-9]{20,}|glpat-[0-9A-Za-z_-]{20,}|(^|[^A-Za-z]|\\[nrt]|%[0-9A-Fa-f]{2})(sk-[A-Za-z0-9_-]{20,}|[rs]k_live_[0-9A-Za-z]{20,})'
-found="$(printf '%s\n' "$added" | grep -oE -e "$KEY_FORMATS" | head -n 5 || true)"
+while IFS= read -r rx; do
+  [ -n "$rx" ] || continue
+  rc=0; printf '' | grep -E -e "$rx" >/dev/null 2>&1 || rc=$?
+  if [ "$rc" -gt 1 ]; then
+    echo "pre-commit: privateCheck.keyFormats in .claude/gw.json has a regex grep -E rejects: $rx; fix it and commit again: python3 $scripts/config.py --root $root validate" >&2
+    exit 1
+  fi
+  KEY_FORMATS="$KEY_FORMATS|($rx)"
+done <<<"$extra_formats"
+found="$(printf '%s\n' "$added" | grep -oE -e "$KEY_FORMATS" | head -n "$max_hits" || true)"
 if [ -n "$found" ]; then
   echo "pre-commit: the commit adds something shaped like a key or token:" >&2
   printf '%s\n' "$found" | sed -E 's/^(\\[nrt]|%[0-9A-Fa-f]{2}|[^A-Za-z0-9-])//; s/^(.{8}).*/  \1…/' >&2
@@ -134,7 +163,11 @@ fi
 # everywhere. ${VAR}, $VAR, <placeholder> and empty values pass; unquoted, so do read/write/none/true/false and values
 # under 8 characters (GitHub Actions' `id-token: write`, `token: false`).
 PROVIDER='[Oo][Pp][Ee][Nn][Aa][Ii]|[Aa][Nn][Tt][Hh][Rr][Oo][Pp][Ii][Cc]|[Cc][Ll][Aa][Uu][Dd][Ee]|[Gg][Ee][Mm][Ii][Nn][Ii]|[Gg][Rr][Oo][Qq]|[Mm][Ii][Ss][Tt][Rr][Aa][Ll]|[Cc][Oo][Hh][Ee][Rr][Ee]|[Dd][Ee][Ee][Pp][Ss][Ee][Ee][Kk]|[Hh][Uu][Gg][Gg][Ii][Nn][Gg][Ff][Aa][Cc][Ee]|[Oo][Pp][Ee][Nn][Rr][Oo][Uu][Tt][Ee][Rr]|[Pp][Ee][Rr][Pp][Ll][Ee][Xx][Ii][Tt][Yy]'
-NAME="[A-Za-z0-9_.-]*([Ss][Ee][Cc][Rr][Ee][Tt]|[Pp][Aa][Ss][Ss][Ww]([Oo][Rr])?[Dd]|[Tt][Oo][Kk][Ee][Nn]|[Aa][Pp][Ii][._-]?[Kk][Ee][Yy]|(${PROVIDER})[._-]?[Kk][Ee][Yy])"
+NAME_EXTRA=""  # privateCheck.secretNames (config.py gives each word as a case-insensitive pattern)
+while IFS= read -r word; do
+  [ -z "$word" ] || NAME_EXTRA="$NAME_EXTRA|$word"
+done <<<"$extra_names"
+NAME="[A-Za-z0-9_.-]*([Ss][Ee][Cc][Rr][Ee][Tt]|[Pp][Aa][Ss][Ss][Ww]([Oo][Rr])?[Dd]|[Tt][Oo][Kk][Ee][Nn]|[Aa][Pp][Ii][._-]?[Kk][Ee][Yy]|(${PROVIDER})[._-]?[Kk][Ee][Yy]${NAME_EXTRA})"
 QUOTED="^\\+.*${NAME}[\"']?[[:space:]]*(:=|=|:)[[:space:]]*(\"[^\"\$<{][^\"]{3,}\"|'[^'\$<{][^']{3,}')"
 # In Markdown (.md, .markdown, .mdx, any case) a quoted key is usually an example or a translation label, so an
 # assignment whose value looks like prose is dropped before QUOTED runs: it starts with a capital and has no digit
@@ -147,16 +180,16 @@ added_lines() { grep -E '^\+' | grep -vE '^\+\+\+ ' | grep -v 'gw-allow-secret' 
 examples=(':!*.env.example' ':!*.env.sample' ':!*.env.template')
 # A dict of absolute path -> error code ("/srv/app/token": "E123") is not an assignment: that pair is dropped first.
 PATHCODE='"\/[^"]*"[[:space:]]*:[[:space:]]*"[A-Z]{1,4}[-_]?[0-9]{1,6}"'
-literal="$(diff_of -U0 --no-renames --diff-filter=ACMR -- . "${examples[@]}" ':(exclude,icase)*.md' ':(exclude,icase)*.markdown' ':(exclude,icase)*.mdx' | added_lines | sed -E "s/$PATHCODE//g" | grep -E "$QUOTED" | head -n 5 || true)"
+literal="$(diff_of -U0 --no-renames --diff-filter=ACMR -- . "${examples[@]}" ':(exclude,icase)*.md' ':(exclude,icase)*.markdown' ':(exclude,icase)*.mdx' | added_lines | sed -E "s/$PATHCODE//g" | grep -E "$QUOTED" | head -n "$max_hits" || true)"
 md_prose_dropped() { # lines of stdin that still match QUOTED once the prose assignments (and PATHCODE pairs) are removed
   # One sed for all lines (E38): keep the line in the hold space, strip the copy, and print the line when the copy matches.
   sed -nE "h; s/$PATHCODE//g; s/([\"'])Bearer /\10earer /g; s/$PROSE_ASSIGN//g; /$QUOTED/{x;p;}"
 }
-md_literal="$(diff_of -U0 --no-renames --diff-filter=ACMR -- ':(icase)*.md' ':(icase)*.markdown' ':(icase)*.mdx' "${examples[@]}" | added_lines | md_prose_dropped | head -n 5 || true)"
+md_literal="$(diff_of -U0 --no-renames --diff-filter=ACMR -- ':(icase)*.md' ':(icase)*.markdown' ':(icase)*.mdx' "${examples[@]}" | added_lines | md_prose_dropped | head -n "$max_hits" || true)"
 literal="$literal$(printf '\n%s' "$md_literal")"
 config_added="$(diff_of -U0 --no-renames --diff-filter=ACMR -- '*.env' '.env*' '*.properties' '*.yml' '*.yaml' \
   '*.toml' '*.ini' '*.cfg' '*.conf' "${examples[@]}" | added_lines)"
-literal="$literal$(printf '\n%s' "$(printf '%s\n' "$config_added" | grep -E "$UNQUOTED" | grep -vE "$HARMLESS" | head -n 5 || true)")"
+literal="$literal$(printf '\n%s' "$(printf '%s\n' "$config_added" | grep -E "$UNQUOTED" | grep -vE "$HARMLESS" | head -n "$max_hits" || true)")"
 literal="$(printf '%s\n' "$literal" | grep . | sed -E 's/^\+[[:space:]]*//; s/^(.{40}).*/\1…/' | sort -u || true)"
 if [ -n "$literal" ]; then
   echo "pre-commit: these lines assign a literal secret; use an environment reference such as \${VAR} instead:" >&2

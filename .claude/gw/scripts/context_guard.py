@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# galivelop-workflow v0.9.0
+# galivelop-workflow v0.10.1
 """Startup-context and compaction-loop guard (B21). Imported by recover.py --state; also a CLI for hand use.
 
 After a /clear or a compaction the session starts again with the log state, AGENTS.md/CLAUDE.md, hook output, skills
@@ -516,8 +516,10 @@ def closed_tasks(root, cfg, since):
         path, done = files[0]["path"], files[0]["done"].lower()
         words = tuple(w.lower() for w in files[0].get("open") or [])
 
+        limit = config.context_guard(cfg or {})["gitTimeout"]  # E30 (D5): `contextGuard.gitTimeout`
+
         def git(*args):
-            r = subprocess.run(["git", "-C", str(root)] + list(args), capture_output=True, text=True, timeout=10)
+            r = subprocess.run(["git", "-C", str(root)] + list(args), capture_output=True, text=True, timeout=limit)
             return r.stdout if r.returncode == 0 else None
 
         def statuses(text):

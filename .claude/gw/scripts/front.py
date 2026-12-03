@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# galivelop-workflow v0.9.0
+# galivelop-workflow v0.10.1
 """E5: the design tokens of a front-end project as data, what is generated from them and the front checks.
 
   python3 front.py check       # validate the tokens JSON (front.tokens in .claude/gw.json)
@@ -597,7 +597,10 @@ def install_packages(pkg, root, fix, keep_days=0):
         shutil.copy(str(lock_file), str(cache / "package-lock.json"))
         shutil.rmtree(str(cache / "node_modules"), True)
         print(f"front: npm ci in {cache}", flush=True)
-        done = subprocess.run(["npm", "ci", "--no-audit", "--no-fund"], cwd=str(cache), stdin=subprocess.DEVNULL)
+        # --ignore-scripts (D3, E28): no package's install script runs; Playwright's browsers come from `install
+        # --browsers` (`playwright install`) or, in Docker, from the image, never from a postinstall
+        done = subprocess.run(["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], cwd=str(cache),
+                              stdin=subprocess.DEVNULL)
         if done.returncode != 0:
             raise Fail(f"npm ci failed in {cache} (above); fix package.json or the network, then run: {fix}", 3)
         stamp.write_bytes(wanted)
@@ -732,7 +735,7 @@ def step(cmd, cwd, what, fix):
 
 
 def playwright_args(tokens, front, mode, update=False):
-    args = ["test", "--trace", "off", "--forbid-only", "--reporter", "line"] + (["--update-snapshots"] if update else [])
+    args = ["test"] + list(front["playwrightArgs"]) + (["--update-snapshots"] if update else [])  # front.playwrightArgs (E30)
     if mode == "fast":
         args += ["--grep-invert", front["visualTag"]]
         for name in fast_projects(tokens, front):
@@ -816,7 +819,7 @@ def run(root, front, tokens, mode, update=False):
             image = front["dockerImage"].replace("{playwright}", version)
             inner = shlex.quote(f"/work/{rel_dir}")
             script = " && ".join([
-                f"cd {inner}", "npm ci --no-audit --no-fund", "cd /work",
+                f"cd {inner}", "npm ci --ignore-scripts --no-audit --no-fund", "cd /work",
                 " ".join(shlex.quote(a) for a in [f"{rel_dir}/node_modules/.bin/stylelint", *lint_args]),
                 f"cd {inner}", "npx playwright " + " ".join(shlex.quote(a) for a in tests)])
             step([docker, "run", "--rm", "--ipc=host", "-v", f"{work}:/work", "-w", "/work", image, "bash", "-c", script],

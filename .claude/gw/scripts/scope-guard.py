@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# galivelop-workflow v0.9.0
+# galivelop-workflow v0.10.1
 """Frozen scope (C13, `scopeGuard`): a change of requirements is another task.
 
   scope-guard.py                     PreToolUse hook on Edit, Write, MultiEdit and NotebookEdit (event JSON on stdin)
@@ -66,8 +66,6 @@ def mode_of(cfg):
     return config.scope_guard(cfg)["effective"]
 
 
-VENDORED_TIMEOUT = 30  # seconds `apply.py --vendored` may take before nothing is skipped
-
 IN_PROGRESS = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD", "rebase-merge", "rebase-apply",
                "SQUASH_MSG")  # metrics.IN_PROGRESS, plus `git merge --squash`: the other side's files
 
@@ -97,13 +95,20 @@ def always_allowed(rel, cfg, record_base, task_ids):
     return rel in flow_files(cfg)
 
 
-def scope_of(top, cfg, task_id):
+def scope_of(top, cfg, task_id, staged=False):
     """(base, record rel path, patterns, ids): patterns None when there is no record or no Files section; ids are the
-    task and its `Related:` ones."""
+    task and its `Related:` ones. `staged`: the record as the commit in progress will hold it (the index), so a record
+    created or grown in that same commit is the scope it is checked against (E102); else the working tree."""
     base = config.task_record(cfg)["path"].strip("/")
     rel = f"{base}/{task_id}.md"
+    text = None
+    if staged:
+        r = subprocess.run(["git", "show", f":{rel}"], cwd=str(top), capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", stdin=subprocess.DEVNULL)
+        text = r.stdout if r.returncode == 0 else None
     try:
-        text = (Path(top) / rel).read_text(encoding="utf-8")
+        if text is None:
+            text = (Path(top) / rel).read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return base, rel, None, [task_id]
     return base, rel, task.files_of(text), [task_id] + task.related_of(text)
@@ -137,14 +142,16 @@ def vendored_lookup(top):
     the answer is not available (a timeout included): then they count as before (the safe side). WHY (D150) is the
     one-line notice naming the fix (`workflowClone` when no clone was found, the by-hand command when apply failed), else None."""
     try:
-        workflow = rs.workflow_dir(None, top, config.load(str(top)))
+        cfg = config.load(str(top))
+        workflow = rs.workflow_dir(None, top, cfg)
     except rs.ScopeError as exc:  # no (usable) clone: the fix is where it is looked for
         return set(), (f"copies of the workflow were not skipped ({first_sentence(exc)}); set `workflowClone` in "
                        f".claude/gw.json or export GW_WORKFLOW=<clone>")
     except (config.ConfigError, OSError, subprocess.SubprocessError):
         return set(), None
     try:
-        return rs.vendored(top, workflow, timeout=VENDORED_TIMEOUT), None
+        # E30: the limit is `scopeGuard.vendoredTimeout`
+        return rs.vendored(top, workflow, timeout=config.scope_guard(cfg)["vendoredTimeout"]), None
     except rs.ScopeError as exc:  # the clone was found but `apply.py --vendored` failed or timed out: not a clone problem
         return set(), (f"copies of the workflow were not skipped ({first_sentence(exc)}); run it by hand: "
                        f"python3 {Path(workflow) / 'scripts' / 'apply.py'} --vendored {top}")
@@ -293,7 +300,7 @@ def staged_check(top, cfg, mode):
     task_id, _ = task.current_task(top, cfg)
     if not task_id:
         return 0
-    base, record, patterns, ids = scope_of(top, cfg, task_id)
+    base, record, patterns, ids = scope_of(top, cfg, task_id, staged=True)
     if patterns is None:
         return 0
     # The hook's own environment (GIT_INDEX_FILE of `git commit -a` or `git commit <paths>`) says what is staged.

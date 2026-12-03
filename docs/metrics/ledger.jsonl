@@ -318,3 +318,4 @@
 {"agent":"main","branch":"claude/installer-docs-review-09e7vs","cacheRead":452611,"cacheWrite":1475,"date":"2026-11-29","input":9,"model":"claude-opus-5-5","output":731,"recorded":"2026-11-29T20:24:49Z","refs":["INS-68"],"session":"03c6c866"}
 {"agent":"main","branch":"claude/installer-docs-review-09e7vs","cacheRead":114343,"cacheWrite":350,"date":"2026-11-29","input":4,"model":"claude-opus-5-5","output":89,"recorded":"2026-11-29T20:24:54Z","refs":["INS-68"],"session":"03c6c866"}
 {"agent":"main","branch":"claude/installer-docs-review-09e7vs","cacheRead":1598348,"cacheWrite":109326,"date":"2026-12-03","input":32,"model":"claude-opus-5-5","output":5614,"recorded":"2026-12-03T07:24:33Z","refs":[],"session":"03c6c866"}
+{"agent":"main","branch":"claude/installer-docs-review-09e7vs","cacheRead":791801,"cacheWrite":6891,"date":"2026-12-03","input":14,"model":"claude-opus-5-5","output":2422,"recorded":"2026-12-03T07:25:09Z","refs":[],"session":"03c6c866"}

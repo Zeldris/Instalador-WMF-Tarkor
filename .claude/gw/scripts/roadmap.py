@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# galivelop-workflow v0.9.0
+# galivelop-workflow v0.10.1
 """See or mark one task row of the roadmap in every language, without reading the roadmap whole (D55).
 
   python3 roadmap.py show ID              # the row of ID in each file of `roadmapFiles`, with its `## ` section
@@ -10,7 +10,12 @@
                                           # one line per table row under the `## ` section of VERSION (`0.6` also
                                           # takes its `###` sub-sections), in the first file of `roadmapFiles`:
                                           # `ID  status  first 80 chars of the description`; --status keeps the
-                                          # rows whose status contains TEXT (case-insensitive)
+                                          # rows whose status contains TEXT (case-insensitive); also the rows
+                                          # of any table whose task cell names VERSION as its destination
+                                          # ("para el parche `0.10.1`", "; `0.10.1`)"), not as origin (E125)
+
+  python3 roadmap.py list                 # no VERSION: the open rows (status starting with an `open` word) of every
+                                          # version: `VERSION  ID  status  description` (E115)
 
   python3 roadmap.py check                # every version section has the same row ids in every file of `roadmapFiles`
                                           # (D105); versions match by the heading's first code span, not its text;
@@ -23,7 +28,8 @@ roadmap in each language, the source first: `{"path", "done", "open"}`. `done` i
 the status cell; `open`, the words an open status starts with. `--note` goes once per file, in the order of
 `roadmapFiles` (a note in each language), or not at all; `--date` defaults to today (YYYY-MM-DD).
 
-`list` fails (exit 1) when no `## ` heading has VERSION as a backticked word (e.g. `## `0.6` «Medir»`).
+`list` fails (exit 1) when no `## ` heading has VERSION as a backticked word (e.g. `## `0.6` «Medir»`) and no row
+names it as its destination.
 
 Fails closed, writing nothing, when: `roadmapFiles` is empty, a file is missing, ID has no row or more than one in a
 file, the number of notes does not match, or a status does not start with an `open` word (already done, discarded;
@@ -92,6 +98,9 @@ def status_of(line):
     return line[a:b].strip()
 
 
+FILLER_IDS = {"", "—", "–", "-"}  # an empty roadmap table has one filler row; its id is not a task
+
+
 def with_status(line, status):
     a, b = cells(line)[-1]
     return f"{line[:a]} {status} {line[b:]}"
@@ -121,40 +130,99 @@ def cmd_show(loaded):
         print(lines[n].rstrip("\n"))
 
 
-def list_rows(root, files, version, status=None):
-    """[(ID, status, description[:80])] for each table row in the section(s) of `version` in the first file (what
-    `list` prints); RoadmapError when the file or the section is missing. D166: recover.py reuses it."""
-    entry = files[0]
+def destination_words(root):
+    """`roadmapDestinationWords` of the project (E125); the schema default when the config cannot be read."""
     try:
-        lines = (root / entry["path"]).read_text(encoding="utf-8").splitlines()
-    except OSError as exc:
-        raise RoadmapError(f"cannot read {entry['path']} ({exc.strerror}); fix roadmapFiles in .claude/gw.json")
+        return config.roadmap_destination_words(config.load(root))
+    except (config.ConfigError, OSError):
+        return config.roadmap_destination_words({})
+
+
+def names_as_destination(task, version, words):
+    """True when the task cell `task` names `version` as where the row goes (E125), not where it came from: one of
+    `words` (roadmapDestinationWords) right before the backticked version, or the version closing the cell's
+    trailing parenthesis (`(...; `0.10.1`)` or `(`0.10.1`)`). "retro de la `X`", "harvest of `X`" match neither."""
+    return version in destinations(task, words)
+
+
+def destinations(task, words):
+    """The versions (backticked spans) the task cell `task` names as where the row goes, in the senses of
+    names_as_destination (E125)."""
+    alts = "|".join(re.escape(w.strip()) for w in words)
+    found = []
+    if alts:
+        found += re.findall(rf"(?:^|[\s(,;])(?:{alts})\s+`([^`]+)`", task, re.IGNORECASE)
+    found += re.findall(r"[(;]\s*`([^`]+)`\)\s*$", task.strip())
+    return found
+
+
+def list_rows(root, files, version, status=None, text=None, words=None):
+    """[(ID, status, description[:80])] for each table row in the section(s) of `version` in the first file, plus the
+    rows of any other table whose task cell names `version` as its destination (E125: a patch has no section); what
+    `list` prints. `text` is the first file's content when the caller read it (version.py reads HEAD). RoadmapError
+    when the file is missing, or when there is neither a section nor a destination row. `words`: the destination
+    phrases (roadmapDestinationWords), read from the config when None. D166: recover.py reuses it."""
+    entry = files[0]
+    words = destination_words(root) if words is None else words
+    if text is None:
+        try:
+            text = (root / entry["path"]).read_text(encoding="utf-8")
+        except OSError as exc:
+            raise RoadmapError(f"cannot read {entry['path']} ({exc.strerror}); fix roadmapFiles in .claude/gw.json")
+    lines = text.splitlines()
     inside, found, table, out = False, False, [], []
     for line in lines + [""]:
         if line.startswith("## "):
             first = re.match(r"## `([^`]+)`", line)  # the version is the heading's first code span, not any mention
             inside = bool(first) and first.group(1) == version
             found = found or inside
-        spans = cells(line) if inside else None
+        spans = cells(line)
         if spans:
-            table.append([line[a:b].strip() for a, b in spans])
+            table.append(([line[a:b].strip() for a, b in spans], inside))
             continue
         # the table ended: its first row is the header when a `---` row follows
-        if table and len(table) > 1 and all(set(c) <= set("-: ") for c in table[1]):
+        if table and len(table) > 1 and all(set(c) <= set("-: ") for c in table[1][0]):
             table = table[2:]
-        out.extend(table)
+        for row, own in table:
+            named = destinations(row[1], words) if len(row) >= 3 else []
+            if (own and not (named and version not in named)) or (not own and version in named):
+                out.append(row)  # an own row sent to another version belongs to that one
         table = []
-    if not found:
-        raise RoadmapError(f"no section for version {version!r} in {entry['path']}; see the `## ` headings with "
-                           f"`grep -n '^## ' {entry['path']}`")
+    if not found and not out:
+        raise RoadmapError(f"no section for version {version!r} in {entry['path']}, nor a row naming it as its "
+                           f"destination; see the `## ` headings with `grep -n '^## ' {entry['path']}`")
     return [(row[0], row[-1], row[1][:80]) for row in out
             if len(row) >= 3 and (not status or status.lower() in row[-1].lower())]
 
 
-def open_rows(root, files, version):
-    """list_rows of `version` whose status starts with an `open` word of the first file (D166)."""
-    words = [w.lower() for w in files[0].get("open", [])]
-    return [r for r in list_rows(root, files, version) if r[1].lower().startswith(tuple(words))] if words else []
+def open_rows(root, files, version, text=None, words=None):
+    """list_rows of `version` whose status starts with an `open` word of the first file (D166); `text`, `words` as
+    there."""
+    opened = [w.lower() for w in files[0].get("open", [])]
+    return [r for r in list_rows(root, files, version, text=text, words=words)
+            if r[0].strip() not in FILLER_IDS and r[1].lstrip("*_`").lower().startswith(tuple(opened))
+            ] if opened else []
+
+
+def all_versions(root, files):
+    """The versions of the `## ` headings of the first file, in order, without repeats (E115)."""
+    try:
+        lines = (root / files[0]["path"]).read_text(encoding="utf-8").splitlines()
+    except OSError as exc:
+        raise RoadmapError(f"cannot read {files[0]['path']} ({exc.strerror}); fix roadmapFiles in .claude/gw.json")
+    out = []
+    for line in lines:
+        first = re.match(r"## `([^`]+)`", line)
+        if first and first.group(1) not in out:
+            out.append(first.group(1))
+    return out
+
+
+def cmd_list_open(root, files):
+    """Print `VERSION  ID  status  description[:80]` for every open row of every version (E115)."""
+    for version in all_versions(root, files):
+        for rid, st, desc in open_rows(root, files, version):
+            print(f"{version}  {rid}  {st}  {desc}")
 
 
 def cmd_list(root, files, version, status):
@@ -220,8 +288,9 @@ def cmd_done(loaded, task, date, notes, force):
         status = status_of(lines[n])
         shown = status.lstrip("*_`").lower()  # `**En curso**` and `Pendiente` are open too
         if not force and not any(shown.startswith(word.lower()) for word in entry["open"]):
-            raise RoadmapError(f"{entry['path']}:{n + 1}: {task} is not open (status {status!r}); "
-                               f"pass --force to mark it {entry['done']!r} anyway")
+            raise RoadmapError(f"{entry['path']}:{n + 1}: {task} is not open (status {status!r}; "
+                               f"open statuses in roadmapFiles: {', '.join(entry['open'])}); "
+                               f"add the status to `open` in .claude/gw.json or pass --force to mark it {entry['done']!r} anyway")
         inner = date + (f"; {notes[i].replace('|', chr(92) + '|')}" if notes else "")  # `\|`: cells() skips it
         lines = list(lines)
         lines[n] = with_status(lines[n], f"{entry['done']} ({inner})")
@@ -251,6 +320,13 @@ def main(argv=None):
     if args.command == "check":
         try:
             cmd_check(root, files)
+        except RoadmapError as exc:
+            print(f"roadmap: {exc}", file=sys.stderr)
+            return 1
+        return 0
+    if args.command == "list" and not args.task and files:
+        try:
+            cmd_list_open(root, files)
         except RoadmapError as exc:
             print(f"roadmap: {exc}", file=sys.stderr)
             return 1

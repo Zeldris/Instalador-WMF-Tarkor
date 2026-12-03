@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# galivelop-workflow v0.9.0
+# galivelop-workflow v0.10.1
 """Which models the workflow may use: `models.disabled` in .claude/gw.json (B7).
 
   python3 models.py list                  # the disabled entries, one per line (nothing when none)
@@ -28,7 +28,7 @@ blocks, as subagent-cap.py reads them). The recommendation is the last `Session:
 block holds (the gw-selector line; `large`/`medium`/`light` stand for opus/sonnet/haiku, `X or Y` allows both); the
 current model is `--model` (the hook's input), else the model of the last assistant message. It compares families only
 (effort is not in the transcript). Known limit: only that tail is read, so on a long resumed session whose selector
-line is older than the tail it prints a note that the check did not run (raising subagentTranscriptBytes reaches further back). Unknown or unreadable data, or `models.sessionCheck` false, prints nothing: a
+line is not in the tail the window doubles back up to models.sessionSearchBytes (E103); past that it prints a note that the check did not run (raising it reaches further back). Unknown or unreadable data, or `models.sessionCheck` false, prints nothing: a
 SessionStart hook cannot block, and a wrong warning costs more than a missing one. Python 3.8+ standard library only.
 """
 import argparse
@@ -44,6 +44,7 @@ sys.path.insert(0, str(HERE))
 import config  # noqa: E402
 
 ALIASES = ("opus", "sonnet", "haiku", "fable")
+SEARCH_BYTES = 32 * 1024 * 1024  # models.sessionSearchBytes default (E103)
 SIZES = {"large": "opus", "medium": "sonnet", "light": "haiku"}  # the gw-selector table's words
 # D142 review: the label also in Spanish, and a bullet, quote or backtick before it; or after a ' · ' separator mid-line (not in bare prose)
 SESSION_LINE = re.compile(r"(?:^[\s>`*\-\u2022]*|\u00b7\s*)(?:Session|Sesi[o\u00f3]n):\W*([A-Za-z][\w.\-]*)(?:\s+or\s+([A-Za-z][\w.\-]*))?", re.MULTILINE)
@@ -127,6 +128,19 @@ def transcript_tail(path, tail_bytes):
         if isinstance(row, dict):
             rows.append(row)
     return rows
+
+
+def rows_back_to_session_line(path, tail_bytes, limit):
+    """(rows, bytes read): the rows of the last `tail_bytes` of the transcript, and, while no `Session: <model>` line shows
+    in them, of a window that doubles up to `limit` bytes (E103: a resumed session whose selector line is far back is
+    still checked, instead of a note on every start)."""
+    size = transcript_size(path)
+    window = tail_bytes
+    while True:
+        rows = transcript_tail(path, window)
+        if session_line_seen(rows) or window >= size or window >= limit:
+            return rows, window
+        window = min(window * 2, limit)
 
 
 def session_text_before_tail(path, tail_bytes, chunk=1 << 20):
@@ -231,15 +245,16 @@ def main(argv=None):
         if config.models(conf).get("sessionCheck") is False or not args.transcript:
             return 0
         tail = config.subagent_settings(conf["_root"])["subagentTranscriptBytes"]
-        rows = transcript_tail(args.transcript, tail)
+        limit = max(tail, config.models(conf).get("sessionSearchBytes", SEARCH_BYTES))
+        rows, reached = rows_back_to_session_line(args.transcript, tail, limit)
         line = session_check(rows, args.model or None)
         if line:
             print(line)
-        elif not session_line_seen(rows) and transcript_size(args.transcript) > tail \
-                and session_text_before_tail(args.transcript, tail):
-            # D142: the selector line may be older than the tail; say the check did not run rather than stay silent
-            print(f"gw models: the session model check did not run: no `Session:` line in the last {tail} bytes of a "
-                  f"longer transcript; raise subagentTranscriptBytes in .claude/gw.json to look further back, or "
+        elif not session_line_seen(rows) and transcript_size(args.transcript) > reached \
+                and session_text_before_tail(args.transcript, reached):
+            # D142: the selector line is older than what was searched; say the check did not run rather than stay silent
+            print(f"gw models: the session model check did not run: no `Session:` line in the last {reached} bytes of a "
+                  f"longer transcript; raise models.sessionSearchBytes in .claude/gw.json to look further back, or "
                   f"turn this off with models.sessionCheck false")
         return 0
     try:

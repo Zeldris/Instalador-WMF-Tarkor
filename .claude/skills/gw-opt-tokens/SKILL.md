@@ -4,7 +4,7 @@ description: Token-spend retrospective: measures where a session's tokens went a
 license: MIT
 compatibility: Claude Code or any Agent Skills agent; git; python3 for scripts/measure.py (standard library only)
 metadata:
-  version: "0.9.0"
+  version: "0.10.1"
   source: "Galivelop workshop; generalised from the Tarkor, installer, portal and private-project-1 gw-opt-tokens"
 ---
 
@@ -31,7 +31,8 @@ retries and redone work.
    - the **fixed startup** (system prompt, tools, MCP, from the workflow's `context_guard.py` estimate) times the calls,
      apart from the **project cost** (the rest): the per-call fixed part shrinks only by disabling unused connectors
      or MCP servers (`/context`), never by `/clear`, but its total falls with every call saved, so a proposal that
-     cuts calls cuts both;
+     cuts calls cuts both. Denying a connector's tools does not take it out of the startup: propose disconnecting it
+     in the client;
    - per tool and per result, the tokens that entered the context and those **dragged along** (a result is resent
      on every call until the next compaction);
    - per file reads, repeats, per-model split, and `BY SUBAGENT`: one row per subagent with calls, average context,
@@ -76,6 +77,8 @@ retries and redone work.
      large model; write code from a closed plan, search, run a manual batch or format in a subagent with a cheaper
      model or lower effort that returns the result (the diff, the summary). A subagent starts with no context: it pays
      off when the brief fits a paragraph with the paths, not when it must rediscover what the session knows.
+   - **A cost note that must change how the session reads** (what to skip, what to open first) goes into `AGENTS.md` or
+     a script, not into a memory the session may not load; say so when proposing it.
 4. **Propose**, ordered by estimated saving (tokens per session, with the step-1 figure that justifies it). Each
    proposal: what changes (file and form), its cost to do, and its **quality risk** (none, or which and with what
    counterweight). Cheapest to apply and biggest saving first. Present them to the user; **the step ends there**:

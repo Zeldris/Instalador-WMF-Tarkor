@@ -3,7 +3,7 @@ name: retro
 description: "Conduct a retrospective on a coding session. Use before each push or PR to the protected branch (after /code-review and /gw-opt-tokens), when a phase or milestone closes, or when the user asks for a retro."
 license: MIT (see LICENSE-mattpocock-skills)
 metadata:
-  version: "0.9.0"
+  version: "0.10.1"
   source: "mattpocock/skills@5beb35b"
 ---
 
@@ -65,7 +65,7 @@ This section is the only change to the upstream skill.
   the script they touch and take the script with the most, preferring one the block changed. Propose one task of the
   block's id letter (`python3 .claude/gw/scripts/handoff.py next-id <letter>`; the project's id shape is its `taskId`
   pattern, `python3 .claude/gw/scripts/config.py get taskId`, not always letter plus number) that clears them, for the next version not yet under way, listing
-  each minor; it ranks with the other candidates and the user picks which minors go in. Done when the proposal names
+  each minor (in a project without `plan`, `next-id` fails: propose the id by hand, the block's letter and the next free number, and say so); it ranks with the other candidates and the user picks which minors go in. Done when the proposal names
   the script and every minor it clears, or says that no script has two or more open minors.
 - **Review the project's own skills too.** Look at how `gw-selector`, `gw-orchestrate-dealer`, `gw-opt-tokens`, `pr`, the code
   review and this retro performed; read the skill list before proposing. When a skill failed, the proposal changes
