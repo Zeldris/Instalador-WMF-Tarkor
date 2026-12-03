@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# galivelop-workflow v0.9.0
+# galivelop-workflow v0.10.1
 """Runs the project's GitHub Actions CI on this machine, for when GitHub does not start it (no Actions quota, no
 runners), and with --record records the result in the config's `ciLocalLog` (default docs/records/ci-local.md).
 The PR hook (review-before-main.sh) takes a committed green record as the CI of a PR whose CI never started; a CI
@@ -22,7 +22,11 @@ What runs: the workflows of `ciLocalWorkflows`, or else every .github/workflows/
 Of each one, the jobs whose `runs-on` is this machine's OS (ubuntu/linux on Linux, macos on macOS), one per matrix
 combination, in `needs` order. Each `run:` step goes through its shell (bash, sh or python) in its working-directory,
 with the workflow, job and step `env`, `${{ }}` replaced, and CI=true plus the usual GITHUB_* / RUNNER_* variables
-(GITHUB_BASE_REF = protectedBranch for a pull_request); GITHUB_ENV and GITHUB_PATH carry over between steps. A
+(GITHUB_BASE_REF = protectedBranch for a pull_request), over a minimal set of this shell's environment variables
+(BASE_ENV: PATH, HOME, locale, TMPDIR, proxy and CA settings..., GW_*, and the names of `ciLocalPassEnv`): no token
+held in an environment variable reaches the repo's code. HOME is kept, so files under it (gh's hosts.yml, .netrc,
+.git-credentials) stay readable by the steps, as when you run them by hand (the repo is trusted like make or npm,
+E28 D). A working-directory that leaves the repo fails the step; GITHUB_ENV and GITHUB_PATH carry over between steps. A
 failing step stops its job (later steps run only with always() or failure()); `continue-on-error` is honoured.
 Not run, on purpose: `uses:` steps and system-package installs (sudo, apt-get, brew, choco...): this machine is
 expected to have the toolchain already. Not covered, and listed as such: jobs for another OS, with `services` or a
@@ -41,6 +45,7 @@ import json
 import os
 import platform
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -576,6 +581,10 @@ def changed_files(root, base):
     return sorted(set(out.stdout.split("\n") + extra.stdout.split("\n")) - {""})
 
 
+def as_list(value):
+    return value if isinstance(value, list) else []
+
+
 def matrix_combos(strategy, ev):
     """The matrix combinations of a job ([{}] without a matrix); raises Unknown for one built by an expression."""
     matrix = (strategy or {}).get("matrix") if isinstance(strategy, dict) else None
@@ -588,10 +597,12 @@ def matrix_combos(strategy, ev):
         if not isinstance(v, list):
             raise Unknown(f"matrix.{k} comes from an expression")
     combos = [dict(zip(axes, values)) for values in itertools.product(*axes.values())] if axes else []
-    for ex in matrix.get("exclude") or []:
+    # include/exclude built by an expression cannot be read here: the static axes stand (the expression's extra
+    # combinations are another OS in practice, which this machine could not run anyway)
+    for ex in as_list(matrix.get("exclude")):
         combos = [c for c in combos if not all(c.get(k) == v for k, v in ex.items())]
     originals = [dict(c) for c in combos]
-    for inc in matrix.get("include") or []:
+    for inc in as_list(matrix.get("include")):
         hit = False
         for c, orig in zip(combos, originals):
             if orig is not None and all(orig.get(k, v) == v for k, v in inc.items() if k in orig):
@@ -603,11 +614,35 @@ def matrix_combos(strategy, ev):
     return combos or [{}]
 
 
+PROXY_ENV = ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY")
+BASE_ENV = ("PATH", "HOME", "LANG", "TMPDIR", "TERM", "SHELL", "USER", *PROXY_ENV, *(x.lower() for x in PROXY_ENV),
+            "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS", "PIP_CERT", "CURL_CA_BUNDLE",
+            "GIT_SSL_CAINFO", "CLAUDE_CODE_REMOTE")
+BASE_ENV_PREFIXES = ("LC_", "GW_")  # never SSH_AUTH_SOCK or a token: a credential goes only through ciLocalPassEnv
+
+
+def step_environment(source, extra):
+    """E28 D4: the environment a `run:` step starts from: BASE_ENV (with the proxy and CA settings a `pip install`
+    or `npm ci` needs behind a proxy), the LC_* and GW_* variables and the names of `ciLocalPassEnv`; the GITHUB_*/CI
+    values and the step's own `env:` go on top."""
+    keep = set(BASE_ENV) | set(extra)
+    return {k: v for k, v in source.items() if k in keep or k.startswith(BASE_ENV_PREFIXES)}
+
+
+def inside(root, path):
+    """True when `path`, links resolved, is the repo root or under it (E28 B3, D4)."""
+    top = os.path.realpath(root)
+    real = os.path.realpath(path)
+    return real == top or real.startswith(top.rstrip(os.sep) + os.sep)
+
+
 class Run:
     def __init__(self, root, cfg, event, plan_only):
         self.root, self.cfg, self.event, self.plan_only = root, cfg, event, plan_only
         self.system = system_packages(config.ci_system_commands(cfg))
         self.step_timeout = config.ci_step_timeout(cfg)
+        self.pass_env = config.ci_local_pass_env(cfg)
+        self.rerun = rerun_command([])  # main() sets it to the real arguments
         self.os = host_os()
         self.branch = git(root, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip() or "HEAD"
         self.sha = git(root, "rev-parse", "HEAD").stdout.strip()
@@ -830,13 +865,17 @@ class Run:
 
     def execute(self, sname, script, command, wd, step_env, extra_path, timeout):
         cwd = os.path.normpath(os.path.join(self.root, wd))
+        if not inside(self.root, cwd):  # E28 D4: never a step run outside the repo (`..`, an absolute path, a link)
+            self.say(f"{sname}: working-directory {wd} is outside the repository, so it is not run; point it at a "
+                     f"folder of the repo in the workflow and rerun: {self.rerun}")
+            return 1
         if not os.path.isdir(cwd):
             self.say(f"{sname}: working-directory {wd} does not exist")
             return 1
         file = os.path.join(self.tmp, "step.py" if command[0] == sys.executable else "step.sh")
         with open(file, "w", encoding="utf-8") as fh:
             fh.write(script)
-        env = dict(os.environ)
+        env = step_environment(os.environ, self.pass_env)  # E28 D4: no token or key of this shell reaches the repo
         env.update(step_env)
         env.update(CI="true", GITHUB_EVENT_NAME=self.event, GITHUB_BASE_REF=self.github["base_ref"],
                    GITHUB_HEAD_REF=self.github["head_ref"], GITHUB_REF=self.github["ref"],
@@ -954,14 +993,31 @@ def dirty(root, log):
     return any(line[3:].strip('"') != log for line in out if line.strip())
 
 
-def record(root, log, line):
+def rerun_command(args):
+    """The command line that repeats this run (E28): `python3 <this script>` and the given arguments, quoted."""
+    return " ".join(shlex.quote(x) for x in ["python3", os.path.join(HERE, "ci-local.py"), *args])
+
+
+def record(root, log, line, rerun=None):
+    """Append `line` to the log; the reason it refused (a link, or a folder outside the repo, E28 B3), or None."""
     path = os.path.join(root, log)
+    fix = (f"make {log} a plain file inside the repo (ciLocalLog in .claude/gw.json) and rerun: "
+           f"{rerun or rerun_command(['--record'])}")
+    if os.path.islink(path):
+        return f"{log} is a symbolic link, so nothing was recorded; {fix}"
+    if not inside(root, os.path.dirname(path)):
+        return f"the folder of {log} is outside the repository (a link), so nothing was recorded; {fix}"
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     text = open(path, encoding="utf-8").read() if os.path.isfile(path) else HEADER
     if text and not text.endswith("\n"):
         text += "\n"
-    with open(path, "w", encoding="utf-8") as fh:
+    try:  # O_NOFOLLOW: a link put there after the check above (ELOOP) is refused too
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o666)
+    except OSError as exc:
+        return f"cannot write {log} ({exc.strerror or exc}), so nothing was recorded; {fix}"
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
         fh.write(text + line + "\n")
+    return None
 
 
 def summary(run):
@@ -1004,6 +1060,8 @@ def main(argv=None):
     log = cfg["ciLocalLog"]
     was_dirty = dirty(root, log)
     run = Run(root, cfg, args.event, args.plan)
+    run.rerun = rerun_command([*(["--root", args.root] if args.root else []), "--event", args.event,
+                               *(["--record"] if args.record else [])])
     leftover = os.path.join(root, ".gw-ci")  # D160: the workflow's base-hook step writes it into the tree
     had_leftover = os.path.lexists(leftover)
     try:
@@ -1057,7 +1115,10 @@ def main(argv=None):
     if args.record:
         date = datetime.date.today().isoformat()
         line = f"- {date} · `{run.sha[:12]}`{' (uncommitted changes)' if was_dirty else ''} · {result}"
-        record(root, log, line)
+        refused = record(root, log, line, run.rerun)
+        if refused:
+            print(f"ci-local: {refused}", file=sys.stderr)
+            return 2
         run.say(f"recorded in {log}; commit and push it: git add {log} && git commit -m 'CI run locally' && git push")
         if was_dirty:
             run.say("the tree had uncommitted changes, so the PR hook will not take this line; commit and rerun")

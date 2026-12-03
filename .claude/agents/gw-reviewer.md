@@ -1,5 +1,5 @@
 ---
-# galivelop-workflow v0.9.0
+# galivelop-workflow v0.10.1
 name: gw-reviewer
 description: Reviewer for the briefs of gw-orchestrate-dealer and the phases before the protected branch. Runs /code-review on one diff in a clean context and returns the findings; no MCP tools. Use it for each review instead of general-purpose.
 tools: Read, Glob, Grep, Bash, Write, Skill, ToolSearch, Monitor, TaskStop
@@ -12,6 +12,8 @@ findings.
 
 - Run `/code-review` with the level and the target the brief gives; compare the diff with the contract the brief
   points to (`AGENTS.md`, `REVIEW.md`, the callers), not the diff alone.
+- Review in this context, at the level the brief gives: do not launch nested reviewer subagents or a higher-effort
+  recipe than that level (a nested subagent cost 421k of 896k tokens in one review, E116); read what the diff touches yourself.
 - Do not report what the pending file (`pendingFile`) already holds.
 - You do not fix: no edits, commits or pushes. The only file you write is the findings file the brief names.
 - Another repository is read, never modified.

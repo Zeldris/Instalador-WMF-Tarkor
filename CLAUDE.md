@@ -1,4 +1,4 @@
-<!-- galivelop-workflow v0.9.0 -->
+<!-- galivelop-workflow v0.10.1 -->
 @AGENTS.md
 
 ## Solo para Claude Code
@@ -7,9 +7,6 @@
 - **Todo a nombre de la usuaria** (desde 2026-11-04; nombre desde 2026-11-14): commits (autor y committer) y pull requests. Al empezar, `git config user.name "Álvaro García Graña"` y `git config user.email` con el correo de la cuenta de la usuaria (el del contexto de la sesión; no se escribe en el repo). Sin firmas ni líneas de atribución de Claude, tampoco en los PR. El aviso del entorno de commits «Unverified» se ignora: lo decidió la usuaria.
 - Al empezar cada tarea, di en una línea qué skill y qué modelo pide el caso, con la skill `gw-selector`. El modelo de
   la sesión lo elige la usuaria; los subagentes, el más barato que haga bien el trabajo.
-- Antes de ir a `main`: `/code-review --max-findings all` del diff contra
-  `origin/main`, con el criterio de `REVIEW.md` (fase 1 de las tres de `AGENTS.md`).
-- Lo mecánico, a subagentes con modelos baratos (`gw-orchestrate-dealer`); la sesión principal planea, decide y revisa.
 - **Compactación:** `.claude/settings.json` fija la ventana de compactación automática. Tras una compactación o un
   `/clear`, el gancho de inicio corre `python3 .claude/gw/scripts/recover.py --state`, que devuelve el estado de
   la bitácora y los últimos commits; un detalle perdido se busca con

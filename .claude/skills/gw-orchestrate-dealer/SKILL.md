@@ -4,7 +4,7 @@ description: Run the main session as an orchestrator that deals work out to clea
 license: MIT
 compatibility: Claude Code or any Agent Skills agent with subagents; git; reads .claude/gw.json
 metadata:
-  version: "0.9.0"
+  version: "0.10.1"
   source: "Galivelop workshop; generalised from the Tarkor, installer and portal gw-orchestrate-dealer"
 ---
 
@@ -29,7 +29,7 @@ Config values used below come from `.claude/gw.json`: `check`, `log` (handover f
 | Review what returns: `git log`, `git diff --stat`; the whole diff only when in doubt | Commit and push its work, log update in the same commit |
 | `/code-review`, `/gw-opt-tokens`, `/retro`, PR and merge | none |
 
-A read of more than ~200 lines, or a long output, in the main session is a chunk that was not dealt out.
+A read of more than ~200 lines, or a long output, in the main session is a chunk that was not dealt out. **Each task id with code is a chunk by default** (`gw-worker` where it exists): the main session plans, reviews the diff and commits; it implements only the one-file fixes of step 1 (`0.10.1`: 773 main calls at 123k against 86 worker calls at 63k).
 
 ## Steps
 
@@ -50,8 +50,7 @@ A read of more than ~200 lines, or a long output, in the main session is a chunk
    session or to global variables. Where `.claude/agents/gw-worker.md` exists, every chunk uses
    `subagent_type: gw-worker` with its rung as `model` and `effort` (the call's win over the definition's
    `sonnet low`), and every reviewer `subagent_type: gw-reviewer` (`.claude/agents/gw-reviewer.md`: `/code-review`
-   without MCP tools); a chunk that needs skills, web or MCP tools stays `general-purpose`. Both start at ~13-20k instead of the ~65-68k of `general-purpose` (retros 2026-11-11 and
-   `0.7.0`, 181 `opus` calls of `general-purpose` in one version). `subagent-cap.py` reminds it. With `sonnet` in `models.disabled`, the call's `model` names the next rung (the definition's `sonnet` is denied). Fixes from a
+   without MCP tools); a chunk that needs skills, web or MCP tools stays `general-purpose`. Both start with far less context than `general-purpose` (see the retros in `docs/records/`). `subagent-cap.py` reminds it. With `sonnet` in `models.disabled`, the call's `model` names the next rung (the definition's `sonnet` is denied). Fixes from a
    review go to `sonnet` too: the reviewer already closed the plan (where and what to change). The brief carries
    **pointers, not copies**: where the material is (the log row, the plan task, a doc, a commit, a file and
    function), never the pasted text. Template:
@@ -65,8 +64,8 @@ A read of more than ~200 lines, or a long output, in the main session is a chunk
    per-branch rows, read the next step of {log} and the pending file (`pendingFile`, else the log's Pending). If you touch code, read REVIEW.md and
    AGENTS.md. Follow the project's commit and push rules. On the working branch you push each stable point and
    commit with the log update in the same commit; in a worktree (`agent/<id>-<topic>`) you commit but never push and
-   never touch the log (the main session does both). Leave nothing uncommitted when you reply: every change is in
-   your last commit. If a push is rejected, `git fetch` and `git merge` (never rebase), then push again.
+   never touch the log (the main session does both). With `taskRecord` on, run `python3 .claude/gw/scripts/task.py log --agent <skill> <id>`
+   and `git add` the entry with the work. Commit everything before replying; a rejected push: `git fetch`, `git merge` (never rebase), push.
    At ~25 tool calls, commit (`WIP:` if red), push, and reply with what is left under MISSING.
    Final push and other long waits: in the background with a `timeout` of 5400000 ms (a full check takes over 10
    minutes, the foreground cap), waited for with its notice or `Monitor` (ToolSearch first), never a `sleep`. Wait for the background push with `Monitor` until it ends, never by ending your turn, and reply once, with nothing of yours running, only after `git ls-remote` confirms the push. To stop a process
@@ -91,7 +90,7 @@ A read of more than ~200 lines, or a long output, in the main session is a chunk
    If the bug is a pattern (a wrong check, a missing quote, a case left out), grep its other occurrences, also in the
    siblings of the files you touch (twin, other language, copy), and fix them too, or list them under MISSING.
    If you touch processes, paths or permissions, write it for every platform the project supports.
-   If something needs a user decision, stop and return it as a question (never ask the user yourself). Never merge into {protectedBranch}.
+   Check any expected value the task gives against the code before testing; a mismatch or a user decision stops you and returns as a question (never ask the user yourself). Never merge into {protectedBranch}.
    Write your reply and commit message in {language}. Reply in at most 15 lines:
    DONE: <per point of the task: whole or partial, and what is left> · COMMIT: <sha> · EVIDENCE: <command and summarised result> · MISSING: … · QUESTIONS: …
    If the chunk cannot be tested, reply NOT_TESTABLE: <reason> + the command that checks it another way, in place of
@@ -135,6 +134,7 @@ A read of more than ~200 lines, or a long output, in the main session is a chunk
   passes a short `/code-review` by a reviewer subagent as soon as the chunk returns, before the next chunk starts
   (commit it first, as `WIP:` if needed). The reviewer compares the diff with the contract (step 3); its fixes land
   before moving on. If the whole-branch review follows right away and is decided, the last block skips its own.
+- **`/code-review` is not wrapped in a reviewer subagent:** the command already runs its own agents; run it as is.
 - **Before the PR, only what matters:** fix what is serious or medium, and what the fix itself breaks; log the minor
   findings in the pending file (`pendingFile`, else `log`), not reviewed again in this PR (`/code-review --max-findings
   all` lists them), or every fix brings new findings and the PR never ends. Its fixes are dealt too (next rule); only a

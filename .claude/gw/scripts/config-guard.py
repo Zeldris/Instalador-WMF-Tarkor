@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# galivelop-workflow v0.9.0
+# galivelop-workflow v0.10.1
 """PreToolUse hook: ask the user before Claude edits the workflow's own configuration.
 
 The files that wire the workflow (.claude/settings.json, .claude/settings.local.json, .claude/gw.json, everything under .githooks/,
@@ -374,7 +374,7 @@ def git_write_call(args, k):
     return not any(sub == s and has(flag, letter) for s, flag, letter in GIT_NOT_WRITES)
 
 
-GIT_TIMEOUT = 10.0
+GIT_TIMEOUT = 10.0  # seconds per git call; main() sets `configGuard.gitTimeout` (E30, same default)
 # Options of each subcommand that take a value in the next word (their value is not a commit).
 def safe_ref(x):
     """A reference or path that goes to git: never something that git could read as an option."""
@@ -970,6 +970,11 @@ def main():
         ask(f"config-guard.py cannot find the project root ({str(exc).strip()}), so it cannot tell whether the "
             f"workflow's configuration is being edited; confirm the call is safe")
         return 0
+    global GIT_TIMEOUT
+    try:
+        GIT_TIMEOUT = float(config.int_setting(root, "configGuard", "gitTimeout"))
+    except (config.ConfigError, OSError, ValueError, KeyError):
+        pass  # no schema to read the default from (a broken install): the module's own 10 s; decide() asks as before
     reason = decide(event, root)
     if reason:
         ask(reason)

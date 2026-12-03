@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# galivelop-workflow v0.9.0
+# galivelop-workflow v0.10.1
 # Git pre-push hook (copied into projects as .githooks/pre-push; enable with: git config core.hooksPath .githooks).
 #   - While it runs, keeps a marker `gw-push-in-progress.<pid>` in this worktree's own git dir (one per linked worktree, one per push) with its pid
 #     and, per pushed ref, the LOCAL sha and local branch, so the Stop hook (before-stop.py) does not tell an agent to
@@ -12,7 +12,10 @@
 #     addresses not allowed and the private names of the local .claude/gw.local.json, in their added lines, added
 #     paths and messages; privateCheck: false in the pushed commit's config turns it off. Fails closed. A refusal says
 #     those commits are not pushed yet and gives the command that fixes only them (git commit --amend, or
-#     git rebase -i <base>).
+#     git rebase -i <base>). E29: a pushed tag is checked too: the commits it brings that no remote has, the message
+#     of an annotated tag, and the name of every pushed ref (branch or tag) go through the same rules (--text).
+#     Before them, a destination for which privateCheck.requireNames demands the local list (the protectedBranch by
+#     default) is refused without it, even when the ref brings no new commit (--names-required --dest).
 #   - C12: to a branch that is not an exploration one (spikeBranch, "" = off), refuses a commit that comes from a spike
 #     (config.py spike-check: a `Spike:` trailer or git's merge subject naming a spike branch), with what to do instead.
 #     The prefix comes from the branch's remote tip, else the remote protected branch's (only a first push reads the
@@ -147,8 +150,8 @@ fetch_hint() {
 }
 
 gwdir=""  # <worktreeDir or ${TMPDIR:-/tmp}>/gw-pre-push-wt-<uid>-<repo id>: where the temporary worktrees live
-stale_worktrees() {  # remove worktrees an interrupted push (kill -9, power cut) left behind; a live push's stay
-  local m pid err  # each push owns a marker file wt.XXXXXX holding its pid; its worktree is wt.XXXXXX.d
+stale_worktrees() {  # stale_worktrees <orphan minutes>: remove worktrees an interrupted push (kill -9, power cut) left behind; a live push's stay
+  local m pid err orphan_min="$1"  # each push owns a marker file wt.XXXXXX holding its pid; its worktree is wt.XXXXXX.d
   for m in "$gwdir"/wt.*.d; do  # a worktree whose marker is gone is an orphan too
     [ -d "$m" ] && [ ! -e "${m%.d}" ] && { git worktree remove --force "$m" >/dev/null 2>&1; rm -rf "$m"; }
   done
@@ -162,8 +165,8 @@ stale_worktrees() {  # remove worktrees an interrupted push (kill -9, power cut)
       case "$err" in *"No such process"*) ;; *) continue ;; esac  # EPERM (another user's process) is alive too
     fi
     # A push from another pid namespace (a container or sandbox sharing the folder) looks dead from here: only a
-    # marker over 24 h old is an orphan (find -mmin works on GNU and BSD).
-    [ -n "$(find "$m" -prune -mmin +1440 2>/dev/null)" ] || continue
+    # marker over pushMarkerOrphanMinutes (24 h by default) old is an orphan (find -mmin works on GNU and BSD).
+    [ -n "$(find "$m" -prune -mmin "+$orphan_min" 2>/dev/null)" ] || continue
     git worktree remove --force "$m.d" >/dev/null 2>&1; rm -rf "$m.d" "$m"
   done
 }
@@ -235,7 +238,7 @@ checkout_at() {  # checkout_at <sha>: $checkdir = the project (HEAD clean) or a 
   if [ "$sha" = "$(git rev-parse HEAD)" ] && [ -z "$(git status --porcelain)" ]; then
     dir="$root"
   else
-    local base common id
+    local base common id orphan_min
     base="$(cfg_at "$sha" worktreeDir)" || exit 1
     [ -n "$base" ] || base="${TMPDIR:-/tmp}"
     case "$base" in /*) ;; *) base="$root/$base" ;; esac
@@ -246,7 +249,9 @@ checkout_at() {  # checkout_at <sha>: $checkdir = the project (HEAD clean) or a 
     [ ! -L "$gwdir" ] || fail "$gwdir is a symlink, not the hook's own folder; remove it and retry: rm $gwdir && git push"
     { [ -d "$gwdir" ] || { mkdir -p "${base%/}" && mkdir -m 700 "$gwdir"; } || [ -d "$gwdir" ]; } || fail "cannot create $gwdir; make it writable or set worktreeDir in .claude/gw.json: python3 $config --root $root validate"
     [ -O "$gwdir" ] || fail "$gwdir belongs to another user; remove it or set worktreeDir in .claude/gw.json: python3 $config --root $root validate"
-    stale_worktrees
+    orphan_min="$(cfg_at "$sha" pushMarkerOrphanMinutes)" || exit 1
+    case "$orphan_min" in ''|*[!0-9]*|0) fail "pushMarkerOrphanMinutes in .claude/gw.json is not a whole number of minutes above 0 ('$orphan_min'); fix it and push again: python3 $config --root $root validate" ;; esac
+    stale_worktrees "$orphan_min"
     marker="$(mktemp "$gwdir/wt.XXXXXX")" || fail "cannot create a temporary worktree in $gwdir; free space or permissions and retry: git push"
     echo "$$" > "$marker"
     worktree="$marker.d"
@@ -268,6 +273,7 @@ cache_hit() {  # cache_hit <sha>: 0 (and says why) when $key, or the mark-only p
   # The review-mark commit adds nothing a check sees: the tree it sits on being recorded green is enough.
   if [ -n "$key" ] \
     && parent="$(mark_only_parent "$sha")" && ptree="$(git rev-parse "$parent^{tree}" 2>/dev/null)" \
+    && ptree="$(printf '%s\n' "$ignore_paths" | bash "$scripts/check-green.sh" strip "$ptree" 2>/dev/null)" \
     && pkey="$(printf '%s\n' "$checks" | bash "$scripts/check-green.sh" key "$ptree" "$wrapper" "$inputs" 2>/dev/null)" \
     && pepoch="$(bash "$scripts/check-green.sh" epoch "$pkey" 2>/dev/null < /dev/null)" \
     && age="$(bash "$scripts/check-green.sh" has "$pkey" 2>/dev/null < /dev/null)"; then
@@ -284,10 +290,13 @@ run_checks() {  # run_checks <sha>: every check command on that commit, in $chec
   wrapper="$(cfg_at "$sha" checkWrapper)" || exit 1
   checkout_at "$sha"
   dir="$checkdir"
-  local cmd n=0 lrc kept key="" tree age parent ptree pkey pepoch inputs="" input_paths="" usecache="" lock_wait
+  local tail_lines cmd n=0 lrc kept key="" tree age parent ptree pkey pepoch inputs="" input_paths="" ignore_paths="" usecache="" lock_wait
   if [ "$is_protected" != "true" ] && [ "${GW_CHECK_CACHE:-}" != "0" ] && [ -f "$scripts/check-green.sh" ]; then
     # Any failure of the helper just means the check runs, as it always did.
     tree="$(git rev-parse "$sha^{tree}" 2>/dev/null)" || tree=""
+    # B58: the files hooks append on their own (checkCacheIgnore of the pushed commit) are left out of both keys; no list, no key.
+    { ignore_paths="$(cfg_at "$sha" checkCacheIgnore 2>/dev/null)" \
+      && tree="$(printf '%s\n' "$ignore_paths" | bash "$scripts/check-green.sh" strip "$tree" 2>/dev/null)"; } || tree=""
     # E23: the ignored files the check reads (checkCacheInputs, from the config of the pushed commit) are part of both keys.
     # A list that cannot be read means no key (the check runs), never a key without the inputs.
     if input_paths="$(cfg_at "$sha" checkCacheInputs 2>/dev/null)" && inputs="$(printf '%s\n' "$input_paths" | bash "$scripts/check-green.sh" inputs "$dir" 2>/dev/null)" && [ -n "$tree" ]; then
@@ -316,6 +325,7 @@ run_checks() {  # run_checks <sha>: every check command on that commit, in $chec
       rm -f "$log"; log=""
       return 0
     fi
+    echo "pre-push: check lock held (a long check is running; it may take minutes, this is not a hang); its output goes to $log (follow it: tail -f $log)" >&2
   fi
   while IFS= read -r cmd; do
     [ -n "$cmd" ] || continue
@@ -324,7 +334,9 @@ run_checks() {  # run_checks <sha>: every check command on that commit, in $chec
     [ -n "$log" ] || log="$(mktemp "${TMPDIR:-/tmp}/gw-pre-push-check.XXXXXX")" || fail "cannot create a log file in ${TMPDIR:-/tmp}; free space and retry: git push"
     echo "pre-push: check '$cmd' on ${sha:0:7}…"
     if ! (cd "$dir" && GW_PUSH_PROTECTED="$is_protected" bash -c "$cmd") > "$log" 2>&1 < /dev/null; then
-      tail -n 30 "$log" >&2
+      tail_lines="$(cfg_at "$sha" checkTailLines)" || exit 1
+      case "$tail_lines" in ''|*[!0-9]*|0) fail "checkTailLines in .claude/gw.json is not a whole number above 0 ('$tail_lines'); fix it and push again: python3 $config --root $root validate" ;; esac
+      tail -n "$tail_lines" "$log" >&2
       kept="$log"; log=""  # a failed run keeps its log for the user
       fail "check failed on ${sha:0:7}: '$cmd' (full log: $kept)" "fix it, commit and push again; reproduce with: $cmd"
     fi
@@ -428,9 +440,58 @@ while read -r _pre_ref pre_sha pre_remote_ref _pre_rest; do
     protected_name="$pre_prot"
   fi
 done < "$work/input"
+# E29: private-check on text or commits that no branch loop below covers (a pushed tag, the name of a pushed ref):
+# pc_run <what> <private-check args...>, the text or shas on stdin; fails closed like the commit check.
+pc_run() {
+  pc_what="$1"; shift
+  pc_rc=0
+  python3 "$scripts/private-check.py" --root "$root" "$@" || pc_rc=$?
+  if [ "$pc_rc" = 1 ]; then
+    fail "the push carries private data or a key in $pc_what (above); nothing is pushed: remove it there (a tag: git tag -d <tag>, then create it again without it; a ref name: rename the branch or tag) and push again"
+  elif [ "$pc_rc" != 0 ]; then
+    fail "private-check could not run, exit $pc_rc (above), on $pc_what; fix that and push again, reproduce with: python3 $scripts/private-check.py --root $root --text -"
+  fi
+}
 while read -r local_ref local_sha remote_ref remote_sha; do
   [ -n "${local_sha:-}" ] || continue
   [ "$local_sha" = "$zero" ] && continue                  # deleting a ref
+  if [ -f "$scripts/private-check.py" ]; then
+    pc_ref="${remote_ref#refs/heads/}"
+    pc_cfg=()
+    pc_commit="$(git rev-parse -q --verify "$local_sha^{commit}" 2>/dev/null)" || pc_commit=""
+    [ -z "$pc_commit" ] || pc_cfg=(--rev "$pc_commit")
+    # E84: a red WIP commit may carry an invalid gw.json: then the remote tip's (or its ancestor's) config judges it,
+    # as below, else the working tree's
+    if [ "$wip" = true ] && [ -n "$pc_commit" ] && ! python3 "$config" --root "$root" --rev "$pc_commit" validate >/dev/null 2>&1; then
+      pc_cfg=()
+      for pc_c in "$remote_sha" "$(git rev-parse -q --verify "refs/remotes/$remote/${remote_ref#refs/heads/}^{commit}" 2>/dev/null)" "$(wip_ancestor "$pc_commit")"; do
+        if [ -n "$pc_c" ] && [ "$pc_c" != "$zero" ] && python3 "$config" --root "$root" --rev "$pc_c" validate >/dev/null 2>&1; then pc_cfg=(--rev "$pc_c"); break; fi
+      done
+    fi
+    # E29 (Q-51 a): the list of private names, when privateCheck.requireNames asks for it for this destination, is
+    # required before any scan and whatever the ref brings: `x:main`, `HEAD:main` or main moved forward to a tip
+    # already pushed (no new commit, so the commit scan below never runs) all land on main.
+    pc_rc=0
+    python3 "$scripts/private-check.py" --root "$root" ${pc_cfg[@]+"${pc_cfg[@]}"} --names-required --dest "$pc_ref" || pc_rc=$?
+    if [ "$pc_rc" = 1 ]; then
+      fail "the push to $remote_ref needs the list of private names (privateCheck.requireNames, above); nothing is pushed: create .claude/gw.local.json or set the variable of privateCheck.localEnv, then push again"
+    elif [ "$pc_rc" != 0 ]; then
+      fail "private-check could not run, exit $pc_rc (above), on the list of private names for $remote_ref; fix that and push again, reproduce with: python3 $scripts/private-check.py --root $root --names-required --dest $pc_ref"
+    fi
+    pc_run "the name of $remote_ref" ${pc_cfg[@]+"${pc_cfg[@]}"} --ref "$pc_ref" --text - --label "ref name" <<< "$remote_ref"
+    case "$remote_ref" in refs/tags/*)
+      if [ "$(git cat-file -t "$local_sha" 2>/dev/null)" = tag ]; then  # annotated: its message (the lines after the header)
+        pc_msg="$(git cat-file tag "$local_sha" | sed '1,/^$/d')"
+        [ -z "$pc_msg" ] || pc_run "the message of tag $remote_ref" ${pc_cfg[@]+"${pc_cfg[@]}"} --ref "$pc_ref" --text - --label "tag message" <<< "$pc_msg"
+      fi
+      if [ -n "$pc_commit" ]; then  # the commits the tag brings that no remote has (a tag on a pushed commit brings none)
+        pc_known=""; if [ "$remote_sha" != "$zero" ] && git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then pc_known="$remote_sha"; fi
+        # shellcheck disable=SC2086
+        pc_new="$(git rev-list --reverse "$pc_commit" --not --remotes $pc_known)" || fail "cannot list the commits of tag $remote_ref; fetch and retry: git fetch $remote"
+        [ -z "$pc_new" ] || pc_run "the commits of tag $remote_ref" ${pc_cfg[@]+"${pc_cfg[@]}"} --base "$pc_known" --remote "$remote" --ref "$pc_ref" --commits - <<< "$pc_new"
+      fi ;;
+    esac
+  fi
   case "$remote_ref" in refs/tags/*) continue ;; esac  # a tag sent to a branch is checked like any commit
   local_sha="$(git rev-parse -q --verify "$local_sha^{commit}" 2>/dev/null)" || fail "commit ${local_sha:0:7} is not in this clone; fetch it and retry: git fetch $remote"
   rev_args=(--rev "$local_sha")  # the config the guards below read: the pushed commit's
@@ -492,7 +553,9 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     scan_leftovers "$local_sha" "$files" "the push"
     if [ -f "$scripts/private-check.py" ]; then  # an older project without it: skipped, like the optional scripts
       pc_rc=0
-      printf '%s\n' "$new" | python3 "$scripts/private-check.py" --root "$root" ${rev_args[@]+"${rev_args[@]}"} --base "$known" --remote "$remote" --ref "${local_ref#refs/heads/}" --commits - || pc_rc=$?
+      # --ref is the LOCAL branch: it names the branch of the `git rebase -i` fix (`x:main` rewrites x, not main);
+      # --dest, where the push goes, is what privateCheck.requireNames judges (`main:backup` is not a push to main)
+      printf '%s\n' "$new" | python3 "$scripts/private-check.py" --root "$root" ${rev_args[@]+"${rev_args[@]}"} --base "$known" --remote "$remote" --ref "${local_ref#refs/heads/}" --dest "${remote_ref#refs/heads/}" --commits - || pc_rc=$?
       if [ "$pc_rc" = 1 ]; then
         fail "the push carries private data or a key (above); those commits are not pushed yet: fix only them with the command above, then push again"
       elif [ "$pc_rc" != 0 ]; then

@@ -1,4 +1,4 @@
-<!-- galivelop-workflow v0.9.0 -->
+<!-- galivelop-workflow v0.10.1 -->
 # gw-opt-tokens — notas del proyecto
 
 Las lee la skill `gw-opt-tokens` antes de proponer nada, y se actualizan cuando la usuaria aprueba un cambio. El flujo
@@ -156,3 +156,8 @@ antes de la `/retro`; todo en español, y solo lo que confirme la usuaria entra 
 - **CI de cada subida** (opt-tokens de `INS-68`): el e2e estuvo en rojo ~10 commits sin verse y encontrarlo costó
   ~2,7 M; mientras el flujo no lo enseñe solo (propuesta a Galivelop-workflow en la retro de `INS-68`),
   `python3 .claude/gw/scripts/ci-status.py` tras cada push, no solo al cerrar bloque.
+- **La salida de `apply.py --dry-run`, una vez y filtrada** (opt-tokens de `FLU-18`): en un `/gw-update`, guardar el
+  volcado en el scratchpad y leer solo lo que cambia (`grep -v` de lo que queda igual); leído entero dos veces
+  arrastró ~135k.
+- **2026-12-03, `FLU-18` (flujo a v0.10.1)**: sesión principal 39 llamadas, contexto medio 119k, arranque fijo ~85k
+  (73 %); dos subagentes `sonnet`, 8 llamadas y 242k. Los conectores de `INS-68` seguían cargados.

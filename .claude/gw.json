@@ -1,6 +1,6 @@
 {
   "$schema": "gw/schema/gw.schema.json",
-  "version": "0.9.0",
+  "version": "0.10.1",
   "workflowClone": "../galivelop-workflow",
   "schemaVersion": 2,
   "ciActionlint": "off",

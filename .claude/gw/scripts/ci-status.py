@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-# galivelop-workflow v0.9.0
+# galivelop-workflow v0.10.1
 """Reads the GitHub Actions status of a branch or a commit through the API: "look at the CI of the last push" without
 opening the web. The same reader review-before-main.sh uses to gate a merge (one place for the token / `gh` logic).
 
   python3 ci-status.py [--branch BRANCH | --sha SHA] [--repo OWNER/REPO] [--ignore NAME]... [--failed [--lines N]]
-                       [--json] [--root PATH]
+                       [--wait [--wait-timeout SECONDS]] [--json] [--root PATH]
 
 Default target: the commit HEAD of the working tree. The repo is read from the `origin` remote. The API goes through
 `gh api` when gh is on PATH and can read the repo, else through curl with $GITHUB_TOKEN or $GH_TOKEN (decided once).
@@ -25,6 +25,11 @@ cannot be read, or one ran, it is an ordinary red.
 --failed (D56): for each finished red job, the step that failed and its error lines (the end of that step's log, at
 most `ciFailedLines` of .claude/gw.json or --lines), plus the URL of the whole log; instead of reading the full job log.
 A check that is not a GitHub Actions job (or whose log cannot be read) gives only its URL; the exit code is unchanged.
+
+--wait (E108): while the CI is pending (or has not reported yet), poll every `ciWaitInterval` seconds, for at most
+`ciWaitTimeout` seconds (`--wait-timeout` changes it for one call), then print the final state and exit with it like
+any other call: a CI that is still pending when the time runs out is exit 1. Run it in the background, never in a
+`sleep` loop of the session. A commit with no CI is waited for only if `ciOnPush` is not false.
 """
 import argparse
 import json
@@ -33,6 +38,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 GREEN_RUNS = ("success", "neutral", "skipped")  # the default of ciGreenConclusions (A13); a caller passes the config's
@@ -273,6 +279,15 @@ def ci_problems(repo, sha, ignore=(), green=GREEN_RUNS):
     return report["problems"], report["unstarted"]
 
 
+def _waitable(report, cfg, waited=0.0, grace=0):
+    """True while the CI is worth polling again: pending, or not reported yet when check.yml runs on push and no more
+    than `ciWaitNoneGrace` seconds have passed (a commit that paths-ignore or branches-ignore skips never reports)."""
+    problems = report["problems"]
+    if report["pending"]:
+        return True
+    return problems == [NO_CI] and cfg.get("ciOnPush") is not False and waited < grace
+
+
 def origin_repo(root):
     url = run(["git", "-C", root, "remote", "get-url", "origin"]).stdout.strip()
     m = re.search(r"github\.com[:/]+([^/]+)/([^/]+?)(?:\.git)?/?$", url)
@@ -292,11 +307,17 @@ def main(argv=None):
                     help="for each red job, the step that failed, its error lines and the URL of the whole log")
     ap.add_argument("--lines", type=int, metavar="N", help="with --failed, at most N lines per job (default: "
                                                            "ciFailedLines of .claude/gw.json)")
+    ap.add_argument("--wait", action="store_true",
+                    help="while the CI is pending, poll until it finishes or ciWaitTimeout runs out")
+    ap.add_argument("--wait-timeout", type=int, metavar="SECONDS",
+                    help="with --wait, give up after this many seconds (default: ciWaitTimeout of .claude/gw.json)")
     ap.add_argument("--json", action="store_true", help="one JSON object instead of text")
     ap.add_argument("--root", help="project root (default: resolved from this script)")
     args = ap.parse_args(argv)
     if args.lines is not None and args.lines < 1:
         ap.error("--lines must be 1 or more")
+    if args.wait_timeout is not None and args.wait_timeout < 0:
+        ap.error("--wait-timeout must be 0 or more")
     sys.dont_write_bytecode = True
     sys.path.insert(0, HERE)
     import config
@@ -345,6 +366,22 @@ def main(argv=None):
                 raise
         out["sha"] = sha
         report = ci_report(repo, sha, ignore, green)
+        if args.wait:
+            limit = config.ci_wait_timeout(cfg) if args.wait_timeout is None else args.wait_timeout
+            interval = max(1, config.ci_wait_interval(cfg))
+            begin = time.monotonic()
+            deadline = begin + limit
+            grace = config.ci_wait_none_grace(cfg)
+            max_errors, errors = max(1, config.ci_wait_errors(cfg)), 0
+            while time.monotonic() < deadline and _waitable(report, cfg, time.monotonic() - begin, grace):
+                time.sleep(min(interval, max(0.0, deadline - time.monotonic())))
+                try:
+                    report = ci_report(repo, sha, ignore, green)
+                    errors = 0
+                except (ApiError, KeyError, TypeError, ValueError):
+                    errors += 1  # one failed poll is not the end: retry until the deadline, fail on repeated ones
+                    if errors >= max_errors:
+                        raise
     except (ApiError, KeyError, TypeError, ValueError) as exc:
         out["error"] = f"could not read the CI status: {exc}"
         return finish(2, f"ci-status: {out['error']}\nauthenticate (gh auth login, or export GITHUB_TOKEN) and retry: "

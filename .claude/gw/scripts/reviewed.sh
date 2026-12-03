@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# galivelop-workflow v0.9.0
+# galivelop-workflow v0.10.1
 # After /code-review of the diff against the protected branch, with its fixes pushed: records HEAD's sha in the
 # config's `reviewMark` and commits it ("Revisado: <sha>" / "Reviewed: <sha>" by `languages.docs.primary`). The mark travels with
 # the repo, so other accounts and scheduled tasks see it; .githooks/pre-push and the PR hook accept code up to it.
 # With `requireRetro`, the branch must add a retro-*.md whose **Estado:**/**Status:** paragraph (from that line to the
 # next blank line) records a decision: a whole word among aplicad*, rechazad*, aplazad*, decidid*, aprobad* (applied,
 # rejected, deferred, decided, approved) and none of pendiente/pending/undecided/sin decidir/aún no/not yet.
+# A sweep proposal in that retro (a heading matching retro.sweepHeading) must list its minors (E116).
 # Before marking, it warns (never blocks) which code files (is-code.sh) changed between the previous mark and HEAD, or
 # since the fork from the protected branch if there is no usable previous mark, so fixes made after the review do not
 # reach the protected branch unreviewed.
@@ -39,6 +40,9 @@ cfg() {
     echo "reviewed: cannot read '$1' from the config; fix it: python3 $config --root $root validate" >&2; return 1; }
 }
 protected="$(cfg protectedBranch)" || exit 1
+case "$protected" in  # E28 (A1): git would read it as an option (--upload-pack=...); the schema refuses it too
+  -*) echo "reviewed: protectedBranch '$protected' starts with '-', which git reads as an option; set a branch name in .claude/gw.json and check it: python3 $config --root $root validate" >&2; exit 1 ;;
+esac
 mark="$(cfg reviewMark)" || exit 1
 language="$(cfg languages.docs.primary)" || exit 1
 retro="$(cfg requireRetro)" || exit 1
@@ -47,6 +51,9 @@ retro_file_re="$(cfg retro.filePattern)" || exit 1
 retro_marker="$(cfg retro.statusMarker)" || exit 1
 retro_decided="$(cfg retro.decidedWords)" || exit 1
 retro_pending="$(cfg retro.pendingWords)" || exit 1
+retro_sweep_heading="$(cfg retro.sweepHeading)" || exit 1
+retro_sweep_none="$(cfg retro.sweepNone)" || exit 1
+retro_sweep_min="$(cfg retro.sweepMinItems)" || exit 1
 
 branch="$(git rev-parse --abbrev-ref HEAD)"
 if [ "$branch" = "HEAD" ]; then
@@ -71,7 +78,8 @@ case "$lsr_rc" in
 esac
 push_cmd="$(printf 'bash %q %q' "$here/push.sh" "$branch")"  # quoted: the root may have spaces (D94)
 if [ "$has_protected" = "true" ]; then
-  git fetch -q origin "$protected" "$branch" || {
+  # Explicit refspecs after `--`: a value is never an option, and origin/<b> is updated in any clone (E28).
+  git fetch -q -- origin "+refs/heads/$protected:refs/remotes/origin/$protected" "+refs/heads/$branch:refs/remotes/origin/$branch" || {
     echo "reviewed: cannot fetch origin/$protected and origin/$branch; push the branch first: $push_cmd" >&2; exit 1; }
 else
   if [ "$branch" = "$protected" ]; then
@@ -80,7 +88,7 @@ else
       "$protected" "$protected" "$here/push.sh" "$here/reviewed.sh" >&2; exit 1
   fi
   echo "reviewed: origin has no $protected yet; reviewing the whole history of $branch (empty base)" >&2
-  git fetch -q origin "$branch" || {
+  git fetch -q -- origin "+refs/heads/$branch:refs/remotes/origin/$branch" || {
     echo "reviewed: cannot fetch origin/$branch; push the branch first: $push_cmd" >&2; exit 1; }
 fi
 head="$(git rev-parse HEAD)"
@@ -120,6 +128,24 @@ if [ "$retro" = "true" ]; then
     echo "(Those are the defaults of retro.decidedWords / retro.pendingWords in .claude/gw.json; retro.filePattern and retro.statusMarker say where.)" >&2
     echo "Run /retro, present it, apply what the user approves, record it in the Status line, push and mark again: bash $0" >&2
     exit 1
+  fi
+  # E116: a sweep proposal (a heading matching retro.sweepHeading) lists the minors it clears (at least
+  # retro.sweepMinItems list items up to the next heading) or says that no script has enough (retro.sweepNone).
+  sweep="$(git show "HEAD:$decided" | SWEEP_HEADING="$retro_sweep_heading" awk '
+    on && /^#/ { on = 0 }
+    $0 ~ ENVIRON["SWEEP_HEADING"] { on = 1; found = 1; next }
+    on { print }
+    END { if (!found) exit 3 }')"
+  sweep_rc=$?
+  if [ "$sweep_rc" -ne 3 ]; then
+    items="$(printf '%s\n' "$sweep" | grep -cE -- '^[[:space:]]*([-*]|[0-9]+[.)])[[:space:]]' || true)"
+    if [ "${items:-0}" -lt "$retro_sweep_min" ] && ! printf '%s\n' "$sweep" | grep -qiE -- "$retro_sweep_none"; then
+      echo "reviewed: $decided proposes a sweep (a heading matching retro.sweepHeading) without listing the minors it clears." >&2
+      echo "List at least $retro_sweep_min of them as list items under that heading (one line each: the minor and the script it touches)," >&2
+      echo "or say that no script has two or more open minors (a line matching retro.sweepNone, default 'ningún script|no script')." >&2
+      echo "Then push and mark again: bash $0" >&2
+      exit 1
+    fi
   fi
 fi
 
