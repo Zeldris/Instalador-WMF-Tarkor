@@ -104,28 +104,45 @@ file (format: header of scripts/questions.py). Answer by number: `questions.py a
 
 ## Q-12
 - Refs: FLU-19
-- Status: open
+- Status: answered
 - Asked: 2026-12-08
 - Question: ¿Aplico `apply.py --update` de la v0.10.2? Actualiza 86 archivos del flujo (scripts, skills, ganchos), crea `changelog.py` y `gvsd.py` (GVSDealer, apagado por defecto), sube `version` en `.claude/gw.json` y añade a `.claude/settings.json` el gancho de PR con el matcher más ancho `^mcp__.*github.*__|^Bash$`. Toca `.claude/settings.json` y `.githooks/`.
 - Recommendation: sí
+- Answer: sí
+- Answered: 2026-12-08
 
 ## Q-13
 - Refs: FLU-19
-- Status: open
+- Status: answered
 - Asked: 2026-12-08
 - Question: En `.claude/settings.json` quedaría el mismo gancho de PR registrado dos veces (el matcher viejo de `mcp__github__…` y el nuevo, que lo incluye), así que correría dos veces. ¿Quito la entrada vieja?
 - Recommendation: sí, quitarla
+- Answer: sí
+- Answered: 2026-12-08
 
 ## Q-14
 - Refs: FLU-19
-- Status: open
+- Status: answered
 - Asked: 2026-12-08
 - Question: `AGENTS.md`: la plantilla cambia la frase del pre-push en otras ramas a «`related` (`branchCheck`: `related` = solo los tests relacionados, `full` = el check completo)». Aquí `branchCheck` es `related` y el texto actual ya dice «solo los tests relacionados». ¿Mantengo la del proyecto o tomo la de la plantilla?
 - Recommendation: mantener la del proyecto y subir solo la marca
+- Answer: mantener la del proyecto
+- Answered: 2026-12-08
 
 ## Q-15
 - Refs: FLU-19
-- Status: open
+- Status: answered
 - Asked: 2026-12-08
 - Question: ¿Añado `.claude/worktrees/` a `.gitignore` (la plantilla nueva lo ignora siempre; `__pycache__/` ya está)?
 - Recommendation: sí
+- Answer: sí
+- Answered: 2026-12-08
+
+## Q-16
+- Refs: FLU-19
+- Status: answered
+- Asked: 2026-12-08
+- Question: ¿Subo serde_json a la 1.0.157 en esta rama (commit aparte, solo app/Cargo.lock) para que la auditoría del CI vuelva a verde (RUSTSEC-2026-0650 y -0659)?
+- Recommendation: sí
+- Answer: sí
+- Answered: 2026-12-08
