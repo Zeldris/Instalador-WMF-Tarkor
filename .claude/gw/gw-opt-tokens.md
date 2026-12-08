@@ -161,3 +161,5 @@ antes de la `/retro`; todo en español, y solo lo que confirme la usuaria entra 
   arrastró ~135k.
 - **2026-12-03, `FLU-18` (flujo a v0.10.1)**: sesión principal 39 llamadas, contexto medio 119k, arranque fijo ~85k
   (73 %); dos subagentes `sonnet`, 8 llamadas y 242k. Los conectores de `INS-68` seguían cargados.
+- **2026-12-08, `FLU-19` (flujo a v0.10.2)**: sesión principal 25 llamadas, contexto medio 123k, arranque fijo ~87k
+  (71 %); sin subagentes. Los conectores de `INS-68` seguían cargados.

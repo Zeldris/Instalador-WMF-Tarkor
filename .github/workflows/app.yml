@@ -11,12 +11,16 @@ on:
     # Un push que solo cambia el libro de tokens no relanza el CI (FLU-13; como check.yml desde la v0.8.2).
     paths-ignore: ["docs/metrics/ledger.jsonl"]
   pull_request:
+  # Semanal: un aviso nuevo de RustSec o npm sale en main antes de dejar en rojo un PR ajeno (retro de FLU-19).
+  schedule:
+    - cron: "17 5 * * 1"
 
 permissions:
   contents: read
 
 jobs:
   linux:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-22.04
     defaults:
       run:
@@ -54,6 +58,7 @@ jobs:
   # recorrido completo, Ajustes → Rendimiento y la variante que comprueba el error de red al descargar. Los logs y
   # las capturas quedan como artefacto si algo falla.
   e2e:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -112,6 +117,7 @@ jobs:
       - run: npm audit --omit=dev --audit-level=high
 
   windows:
+    if: github.event_name != 'schedule'
     runs-on: windows-latest
     defaults:
       run:
@@ -129,6 +135,7 @@ jobs:
   # se instala en silencio y se desinstala sin casillas, con las dos y con las dos al actualizar (`/UPDATE`); el .exe queda como artefacto para
   # probarlo a mano (INS-8).
   instalador-windows:
+    if: github.event_name != 'schedule'
     runs-on: windows-latest
     defaults:
       run:
@@ -170,6 +177,7 @@ jobs:
   # INS-45: el .AppImage y el .deb se construyen en Ubuntu 22.04 (la glibc más vieja que se soporta) y se comprueba
   # que arrancan: `--info-desinstalar` sale antes de abrir ninguna ventana. Quedan como artefacto (INS-8).
   paquetes-linux:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-22.04
     defaults:
       run:
