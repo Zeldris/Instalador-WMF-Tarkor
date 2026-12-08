@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# galivelop-workflow v0.10.1
+# galivelop-workflow v0.10.2
 # Claude Code SessionStart hook (startup|resume|clear): leaves the project ready to work. Idempotent.
 #   - git hooks: sets core.hooksPath to .githooks when it is unset and .githooks exists; when another hook manager
 #     owns the hooks (core.hooksPath elsewhere, or hooks installed in .git/hooks), it says how to chain the
@@ -27,6 +27,8 @@
 #     (the hook's `model`, else the last assistant message); models.sessionCheck false turns it off.
 #   - active modes (C7): with a valid config, prints `mode.py line` ("Modes: careful on, questions restrictive"); a broken
 #     config is a one-line warning.
+#   - GVSDealer Inbox (E166): with `gvsd.enabled` true, `gvsd.py inbox` prints one line per Inbox item, the install hint
+#     without `gvsd` on the PATH, or a one-line warning (error code, no network, timeoutSeconds); off by default.
 # Fails open: always exits 0 (a SessionStart hook cannot block); warnings go to stdout, which enters the agent's
 # context, each ending with the command that fixes it.
 # Project root: the git top level of this script's folder when it holds .claude/gw.json (the copy in
@@ -164,6 +166,10 @@ else
     else
       warn "$(printf '%s' "$mout" | head -n 3 | tr '\n' ' ')- the active modes are not shown until it is fixed; check it: python3 $here/mode.py --root $root list"
     fi
+  fi
+  if [ -f "$here/gvsd.py" ]; then
+    # E166: optional GVSDealer Inbox, one line per item; gvsd.py never fails, and its own timeout is the limit
+    python3 "$here/gvsd.py" --root "$root" inbox 2>/dev/null || true
   fi
   if [ -f "$root/.claude/agents/gw-worker.md" ] && [ "$(python3 "$config" --root "$root" get workerHint 2>/dev/null)" != false ]; then
     echo "Workers: deal sweeps and review fixes of 2 or more points to a gw-worker subagent (subagent_type: gw-worker, with model and effort; gw-orchestrate-dealer), not in the main session; to hide this line: \"workerHint\": false"

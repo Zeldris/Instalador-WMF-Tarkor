@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# galivelop-workflow v0.10.1
+# galivelop-workflow v0.10.2
 """Run the Python test suites in parallel, one test class per process (E45).
 
   python3 test-run.py [DIR ...] [--jobs N] [--python CMD] [--times N]
@@ -92,6 +92,14 @@ def unit_name(unit):
     return f"{folder}/{file}" + (f"::{cls}" if cls else "")
 
 
+def counted(unit, code, ran, output):
+    """The tests `unit` accounts for: a class whose setUpClass raised SkipTest runs none (unittest counts no test),
+    but its tests were all skipped, not missed. tests-for.py uses it too (E132)."""
+    if unit[2] and ran == 0 and code == 0 and CLASS_SKIP.search(output):
+        return unit[3]
+    return ran
+
+
 def run_unit(root, python, unit):
     folder, file, cls, _ = unit
     cmd = [python, "-B", "-m", "unittest", "discover", "-s", folder, "-p", file]
@@ -101,9 +109,7 @@ def run_unit(root, python, unit):
     p = subprocess.run(cmd, cwd=str(root), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                        check=False)
     ran = sum(int(n) for n in RAN.findall(p.stdout))
-    if cls and ran == 0 and p.returncode == 0 and CLASS_SKIP.search(p.stdout):
-        ran = unit[3]  # setUpClass raised SkipTest: unittest counts no test, but the class's tests were all skipped
-    return unit, p.returncode, time.time() - start, ran, p.stdout
+    return unit, p.returncode, time.time() - start, counted(unit, p.returncode, ran, p.stdout), p.stdout
 
 
 def times_path(root):

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# galivelop-workflow v0.10.1
+# galivelop-workflow v0.10.2
 # Claude Code PreToolUse hook: no pull request reaches the protected branch without /code-review of the same code,
 # and none is merged with CI not green (plan §5.2). Reads the hook JSON (tool_name, tool_input) on stdin.
 #   - Create: mcp__github__create_pull_request, mcp__github__update_pull_request that sets `base` to the protected
@@ -649,7 +649,9 @@ def rest_action(method, path, fields, unknown, repo, how, body):
         return []
     where = f"{how} {method} {path}"
     unread = (f"{where} sends a body this hook cannot read (a file or stdin); blocked because it could not be checked.",
-              "pass the fields inline and retry, e.g.: gh api -X PATCH repos/<owner>/<repo>/pulls/<n> -f base=<branch>")
+              "pass the fields inline and retry, e.g.: gh api -X PATCH repos/<owner>/<repo>/pulls/<n> -f base=<branch> "
+              "-f body=\"<text>\"; for a long text write it to a file first and use "
+              "gh pr create --body-file <file> (or gh pr edit <n> --body-file <file>) instead of --input or stdin")
     for regex in (API_PULLS, API_REFS, API_MERGES, API_CONTENTS):
         m = regex.match(path)
         if m:

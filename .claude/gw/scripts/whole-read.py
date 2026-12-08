@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# galivelop-workflow v0.10.1
+# galivelop-workflow v0.10.2
 """PreToolUse hook on `Read` and `Bash` (B26, E58, E70): warn when a session reads WHOLE a watched file that is larger
 than `wholeReadWarnBytes` in .claude/gw.json. It never blocks: it adds `additionalContext` to the call, so the next
 steps read less (it only blocks the files of `wholeReadDenyPaths`, below); with nothing to say it prints nothing.
@@ -129,6 +129,9 @@ def settings(root):
         return dict(value) if ok else dict(props[key]["default"])
 
     pointers = pick_map("readPointers")
+    if pointers == props["readPointers"]["default"]:  # the default pointer follows `log`, not docs/handoff.md
+        log = pick("log", "docs/handoff.md")
+        pointers = {(log if k == "docs/handoff.md" else k): v for k, v in pointers.items()}
     repeat = cfg.get("wholeReadRepeatOnly")
     stale = cfg.get("wholeReadStaleDays")
     return {"limit": config.whole_read_warn_bytes(cfg), "log": pick("log", "docs/handoff.md"),
@@ -797,8 +800,13 @@ def check(path, root, conf, state, how, lines=None):
         return None
     kind, command = kind_of(path, root, conf["log"], conf["archive"], conf["records"], conf["extra"],
                             conf["pointers"], conf["roadmap"])
-    if kind is None or (lines is not None and (kind not in ("log", "roadmap") or lines <= conf["short"])):
+    if kind is None:
         return None
+    if lines is not None:  # E154: a pointer on the log or a roadmap file (the default one) keeps the range rule
+        plain = kind if kind != "pointer" else kind_of(path, root, conf["log"], conf["archive"], None, (), None,
+                                                       conf["roadmap"])[0]
+        if plain not in ("log", "roadmap") or lines <= conf["short"]:
+            return None
     real = os.path.realpath(path)
     if conf["log"] and real == os.path.realpath(os.path.join(root, conf["log"])):
         # logSize counts characters: a log of accents that passes logSize must not warn here

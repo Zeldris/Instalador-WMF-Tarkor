@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# galivelop-workflow v0.10.1
+# galivelop-workflow v0.10.2
 """Hand-off log rules. The branch-row rules need `"logRows": true` in .claude/gw.json (a no-op otherwise); the
 size and "Done" rules of `check`, and the `done` subcommand, work on any log.
 
@@ -117,7 +117,8 @@ contradicting "Next" lines, so each branch writes only in its own row and the ro
                                                  index; the pre-commit hook); passes when no merge is in progress
   handoff.py next-id PREFIX [--fetch]           print the next free task id with PREFIX ("D" -> "D49", "QA-" or
                                                  "QA" -> "QA-8"): one past the highest that the plan opens in the work
-                                                 tree, the index or any local or remote-tracking branch, so a new task
+                                                 tree, the index or any local or remote-tracking branch, or that the commits there name in a scope or `Refs:`
+                                                 (E143; dotted ids: `next-id R` -> "R9.3"), so a new task
                                                  does not take an id another branch already took (`clash` finds that
                                                  only at the push). --fetch runs `git fetch --all` first and fails if
                                                  it fails. Also skips the ids named in `pendingFile` (D157). Works
@@ -765,11 +766,12 @@ def clashes(ctx, a, b):
 
 
 ID_NUMBER = re.compile(r"(?P<sep>-?)(?P<num>\d+)[a-z]?")
+DOTTED = re.compile(r"(?P<major>\d+)\.(?P<minor>\d+)[a-z]?")  # E143: the part after the prefix of "R9.2"
 
 
 def id_prefix(taken):
     """The prefix of a task id, without its separator: "INS-3" -> "INS", "D12" -> "D", "QA-7b" -> "QA"."""
-    m = re.match(r"(.*?)-?\d+[a-z]?$", taken)
+    m = re.match(r"(.*?)-?\d+(?:\.\d+)?[a-z]?$", taken)  # "R9.2" -> "R" (E143)
     return m.group(1) if m else taken
 
 
@@ -777,14 +779,21 @@ def free_id(ctx, revs, taken, ids=(), sep=None, any_cell=False):
     """The next id after the highest one with `taken`'s prefix that any of `revs` (or `ids`) opens, with the separator
     those ids use ("INS-4", "D49"); with none of them, `sep` (default: the one `taken` has)."""
     prefix = taken[:-1] if taken.endswith("-") else id_prefix(taken)
+    names = [i for rev in revs for i in ctx.titles(rev, any_cell)] + list(ids)
+    dotted = [DOTTED.fullmatch(i[len(prefix):]) for i in names if i.startswith(prefix)]
+    dotted = [(int(m.group("major")), int(m.group("minor"))) for m in dotted if m]
+    needs_dot = ctx.id.fullmatch(f"{prefix}1.1") and not ctx.id.fullmatch(f"{prefix}1")  # E147: `R\d+(\.\d+)?` takes the plain path
+    if dotted and needs_dot and not taken.endswith("."):  # E143: "R9.2" is taken: the next is "R9.3", not "R1"
+        major, minor = max(dotted)
+        return f"{prefix}{major}.{minor + 1}"
     top = 0
     if sep is None:
         sep = "-" if taken[len(prefix):].startswith("-") else ""
-    for i in [i for rev in revs for i in ctx.titles(rev, any_cell)] + list(ids):
+    for i in names:
         m = ID_NUMBER.fullmatch(i[len(prefix):]) if i.startswith(prefix) else None
         if m and int(m.group("num")) >= top:
             top, sep = int(m.group("num")), m.group("sep")
-    return f"{prefix}{sep}{top + 1}"
+    return f"{prefix}{sep}1" if sep == "1." else f"{prefix}{sep}{top + 1}"
 
 
 def quote(titles):
@@ -862,6 +871,30 @@ def pending_ids(ctx):
     return {m.group(0) for m in re.finditer(rf"(?<![A-Za-z0-9_]){ctx.id_src}", text)}  # "abcD99" is not D99; works for ids starting with a non-word char
 
 
+def commit_ids(ctx, refs):
+    """E143: ids the commits of `refs` (every branch, main included) name in their scope (`feat(D12): …`) or `Refs:`
+    trailer, so an id whose plan row was archived or never merged is not proposed again. A shallow clone gives what it has."""
+    if not refs:
+        return set()
+    out = ctx.git("log", "--format=%x00%s%n%b", *refs).stdout
+    found = set()
+    for msg in out.split("\0"):
+        lines = msg.splitlines()
+        subject = lines[0] if lines else ""
+        wip = gwconfig.commit_wip_prefix(ctx.config)
+        if wip and subject.startswith(wip):
+            subject = subject[len(wip):].lstrip()  # E147: `WIP: feat(E150): …` names E150 too
+        scope = re.match(r"[\w-]+\(([^)]*)\)", subject)
+        # E147: each piece of the scope has to be an id by itself (`perf(H264)` names no H264 for prefix H)
+        for piece in re.split(r"[,\s]+", scope.group(1)) if scope else []:
+            if ctx.id.fullmatch(piece):
+                found.add(piece)
+        for line in lines[1:]:
+            if line.startswith("Refs:"):
+                found.update(ctx.ids(line))
+    return found
+
+
 def cmd_next_id(ctx, args):
     if not ctx.plans:
         raise Usage("no plan to read task ids from; set `plan` in .claude/gw.json or pass --plan PATH")
@@ -876,11 +909,13 @@ def cmd_next_id(ctx, args):
     revs = refs + ([INDEX] if ctx.git("rev-parse", "-q", "--verify", "HEAD").stdout.strip() else [])
     prefix = args.prefix
     sep = "-" if prefix.endswith("-") or (ctx.id.fullmatch(f"{prefix}-1") and not ctx.id.fullmatch(f"{prefix}1")) else ""
-    used = worktree_ids(ctx) | pending_ids(ctx)
+    if not prefix.endswith(".") and ctx.id.fullmatch(f"{prefix}1.1") and not ctx.id.fullmatch(f"{prefix}1"):
+        sep = "1."  # E143: a taskId ending in \.\d+: `next-id R` with no id yet gives R1.1
+    used = worktree_ids(ctx) | pending_ids(ctx) | commit_ids(ctx, refs)
     nxt = free_id(ctx, revs, prefix, used, sep, any_cell=True)
     if not ctx.id.fullmatch(nxt):
         known = {id_prefix(i) for i in used | {i for rev in revs for i in ctx.titles(rev, True)}}
-        known = sorted(k for k in known if ctx.id.fullmatch(f"{k}1") or ctx.id.fullmatch(f"{k}-1"))
+        known = sorted(k for k in known if any(ctx.id.fullmatch(f"{k}{x}") for x in ("1", "-1", "1.1")))
         seen = (f"the prefixes this plan accepts: {', '.join(known)}; for example: handoff.py next-id {known[0]}"
                 if known else "no id in the plan matches that pattern")
         raise Usage(f"{nxt} does not match the task id pattern ({ctx.id.pattern}); {seen}. If the plan's ids follow "

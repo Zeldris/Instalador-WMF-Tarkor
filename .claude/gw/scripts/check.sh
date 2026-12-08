@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# galivelop-workflow v0.10.1
+# galivelop-workflow v0.10.2
 # Runs the project's `check` (every command of .claude/gw.json, prefixed by `checkWrapper` exactly as the pre-push
 # does) at the repo root with GW_PUSH_PROTECTED=false, stopping at the first failure, then prints a summary (each
 # command, ok/FAILED, seconds) and ends with one line `CHECK <ok|FAILED>: <what failed>`.
@@ -112,7 +112,22 @@ common="$(git rev-parse --git-common-dir 2>/dev/null)" && common="$(cd "$common"
 gwdir="$common/gw"
 mkdir -p "$gwdir" 2>/dev/null || fail "cannot create $gwdir; make the git dir writable, e.g. chmod u+w $common"
 sha="$(git rev-parse --short=12 HEAD 2>/dev/null)" || sha="nohead"
-[ -z "$(git status --porcelain 2>/dev/null | head -n 1)" ] || sha="$sha-dirty"
+# E150: files of checkCacheIgnore (the token ledger) do not make the tree "dirty".
+ign_list="$(python3 "$config" --root "$root" get checkCacheIgnore 2>/dev/null)" || ign_list=""
+dirty_any=""
+while IFS= read -r changed; do
+  [ -n "$changed" ] || continue
+  changed="${changed#???}"
+  case "
+$ign_list
+" in *"
+$changed
+"*) continue ;; esac
+  dirty_any=1; break
+done <<EOF2
+$(git status --porcelain --untracked-files=all 2>/dev/null)
+EOF2
+[ -z "$dirty_any" ] || sha="$sha-dirty"
 log="${GW_CHECK_LOG:-$gwdir/check-$sha.log}"
 case "$log" in /*) ;; *) log="$orig_pwd/$log" ;; esac
 case "$log" in

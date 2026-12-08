@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# galivelop-workflow v0.10.1
+# galivelop-workflow v0.10.2
 """The files the phase 1 `/code-review` reads before the protected branch: the branch's diff without `vendored` files (D82).
 
   python3 review-scope.py [--base REV] [--workflow DIR] [--all] [--worktree]
@@ -15,7 +15,8 @@ Prints, one repo-relative path per line, the files changed between BASE (default
 local protected branch) and HEAD. A file is `vendored` when the project holds it as an unchanged copy of the workflow
 (`apply.py --vendored`: `.claude/gw/`, `.claude/skills/gw-*`, `.githooks/`, `.claude/agents/`, the CI file): the workflow
 repo reviewed it already, so it stays out. A vendored file the project edited no longer matches the workflow's copy and
-stays in; so do the files of `ownedFiles` and anything not copied from the workflow. A renamed
+stays in; so do the files of `ownedFiles` and anything not copied from the workflow. What a merge of the protected branch brought in (same content at HEAD as there) is left out (E135); a file a
+conflict resolution changed stays. A renamed
 file is listed by its new path (a rename is read as the old path deleted and the new one added). Content is compared on
 the working tree: review a clean checkout of the commit. Known limits: the workflow repo is trusted to be at a published version, and the tree must be clean. Deleted files are listed (there is nothing left to compare).
 
@@ -67,6 +68,23 @@ def default_base(root, cfg):
             return ref
     raise ScopeError(f"no origin/{branch} nor {branch} to diff against; give the base: "
                      f"python3 {Path(__file__).name} --base <commit>")
+
+
+def brought_from_protected(root, cfg, paths):
+    """E135: `paths` without the ones whose content at HEAD is the protected branch's (what a merge brought from it:
+    already reviewed and published). A path a conflict resolution changed differs from it and stays. Without a
+    protected branch to compare, or when HEAD is the protected branch's tip or its ancestor (a range of that branch
+    under review), nothing is left out. A file the branch changed that the protected branch holds identical (a
+    cherry-pick, an earlier squash) is left out too."""
+    try:
+        protected = default_base(root, cfg)
+    except ScopeError:
+        return paths
+    if subprocess.run(["git", "-C", str(root), "merge-base", "--is-ancestor", "HEAD", protected],
+                      capture_output=True).returncode == 0:
+        return paths
+    differ = {p for p in git(root, "diff", "--name-only", "-z", "--no-renames", protected, "HEAD").split("\0") if p}
+    return [p for p in paths if p in differ]
 
 
 def changed(root, base, worktree=False):
@@ -214,6 +232,8 @@ def main(argv=None):
             raise ScopeError("--worktree cannot be combined with --trivial (it reads commits); commit first, then: "
                              f"python3 {Path(__file__).name} --trivial")
         paths = changed(root, base, args.worktree)
+        if not args.worktree and not args.all:
+            paths = brought_from_protected(root, cfg, paths)
         pending = [] if args.worktree else dirty(root)
         if pending:
             print(f"{PROG}: warning: {len(pending)} uncommitted file(s) are not in this diff; commit first or pass "

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# galivelop-workflow v0.10.1
+# galivelop-workflow v0.10.2
 """PreToolUse hook on Edit, Write, MultiEdit and NotebookEdit (C4, C5, `modes.questions`): editing code while the current
 task has open questions in the questions file (questions.py) is blocked (restrictive mode) or warned about (guide mode).
 
@@ -257,6 +257,34 @@ def home_root(event):
         return config.git_toplevel(cwd) if isinstance(cwd, str) and os.path.isabs(cwd) else None
 
 
+def questions_file(top, cfg):
+    """(main worktree, questions file): the MAIN worktree's file, by its own config when it can be read."""
+    root = main_worktree(top)
+    qcfg, qbroken = (cfg, None) if same_dir(root, top) else load(root)
+    qcfg = cfg if qbroken else qcfg
+    return root, Path(root) / config.questions_path(qcfg)
+
+
+def is_questions_file(path, qfile):
+    if os.path.exists(path):
+        return same_dir(path, qfile)
+    return os.path.normcase(path) == os.path.normcase(os.path.realpath(qfile))
+
+
+def would_deny(top, rel, path, cfg, task_id):
+    """True when this guard, with a readable config, denies the edit of `path` (`rel` in the worktree `top`) for task
+    `task_id`: scope-guard.py asks before it records anything about an edit that will not happen (C13 n.9)."""
+    if not config.modes(cfg)["questions"]:
+        return False
+    qfile = questions_file(top, cfg)[1]
+    if is_questions_file(path, qfile) or not is_code(rel, top, cfg):
+        return False
+    try:
+        return bool(questions.open_for_task(qfile, task_id))
+    except (questions.QuestionsError, OSError, UnicodeDecodeError):
+        return True  # restrictive mode fails closed on it
+
+
 def main():
     event = read_event()
     if event is not None and event.get("tool_name") not in TOOLS:
@@ -271,12 +299,8 @@ def main():
     cfg, broken = load(top)
     if broken and rel == ".claude/gw.json":
         return 0  # the way to fix it
-    root = main_worktree(top)
-    qcfg, qbroken = (cfg, None) if same_dir(root, top) else load(root)
-    qcfg = cfg if qbroken else qcfg
-    qfile = Path(root) / config.questions_path(qcfg)
-    if rel is not None and (same_dir(path, qfile) if os.path.exists(path) else
-                            os.path.normcase(path) == os.path.normcase(os.path.realpath(qfile))):
+    root, qfile = questions_file(top, cfg)
+    if rel is not None and is_questions_file(path, qfile):
         return 0  # the questions file itself
     if rel is not None and not is_code(rel, top, cfg):
         return 0  # documentation and content

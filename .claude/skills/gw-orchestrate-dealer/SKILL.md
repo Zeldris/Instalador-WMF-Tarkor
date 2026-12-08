@@ -4,7 +4,7 @@ description: Run the main session as an orchestrator that deals work out to clea
 license: MIT
 compatibility: Claude Code or any Agent Skills agent with subagents; git; reads .claude/gw.json
 metadata:
-  version: "0.10.1"
+  version: "0.10.2"
   source: "Galivelop workshop; generalised from the Tarkor, installer and portal gw-orchestrate-dealer"
 ---
 
@@ -29,7 +29,7 @@ Config values used below come from `.claude/gw.json`: `check`, `log` (handover f
 | Review what returns: `git log`, `git diff --stat`; the whole diff only when in doubt | Commit and push its work, log update in the same commit |
 | `/code-review`, `/gw-opt-tokens`, `/retro`, PR and merge | none |
 
-A read of more than ~200 lines, or a long output, in the main session is a chunk that was not dealt out. **Each task id with code is a chunk by default** (`gw-worker` where it exists): the main session plans, reviews the diff and commits; it implements only the one-file fixes of step 1 (`0.10.1`: 773 main calls at 123k against 86 worker calls at 63k).
+A read of more than ~200 lines, or a long output, in the main session is a chunk that was not dealt out. **Each task id with code is a chunk by default** (`gw-worker` where it exists): the main session plans, reviews the diff and commits; it implements only the one-file fixes of step 1 (`0.10.1`: 773 main calls at 123k, 86 worker calls at 63k).
 
 ## Steps
 
@@ -50,7 +50,7 @@ A read of more than ~200 lines, or a long output, in the main session is a chunk
    session or to global variables. Where `.claude/agents/gw-worker.md` exists, every chunk uses
    `subagent_type: gw-worker` with its rung as `model` and `effort` (the call's win over the definition's
    `sonnet low`), and every reviewer `subagent_type: gw-reviewer` (`.claude/agents/gw-reviewer.md`: `/code-review`
-   without MCP tools); a chunk that needs skills, web or MCP tools stays `general-purpose`. Both start with far less context than `general-purpose` (see the retros in `docs/records/`). `subagent-cap.py` reminds it. With `sonnet` in `models.disabled`, the call's `model` names the next rung (the definition's `sonnet` is denied). Fixes from a
+   without MCP tools); a chunk that needs skills, web or MCP tools stays `general-purpose`. Both start with far less context than `general-purpose`. With `sonnet` in `models.disabled`, the call's `model` names the next rung (the definition's `sonnet` is denied). Fixes from a
    review go to `sonnet` too: the reviewer already closed the plan (where and what to change). The brief carries
    **pointers, not copies**: where the material is (the log row, the plan task, a doc, a commit, a file and
    function), never the pasted text. Template:
@@ -63,12 +63,12 @@ A read of more than ~200 lines, or a long output, in the main session is a chunk
    `python3 .claude/gw/scripts/recover.py --state`; if it reports no row for your branch or the log has no
    per-branch rows, read the next step of {log} and the pending file (`pendingFile`, else the log's Pending). If you touch code, read REVIEW.md and
    AGENTS.md. Follow the project's commit and push rules. On the working branch you push each stable point and
-   commit with the log update in the same commit; in a worktree (`agent/<id>-<topic>`) you commit but never push and
+   commit with the log update in the same commit (trailers together in the last paragraph of the message); in a worktree (`agent/<id>-<topic>`) you commit but never push and
    never touch the log (the main session does both). With `taskRecord` on, run `python3 .claude/gw/scripts/task.py log --agent <skill> <id>`
    and `git add` the entry with the work. Commit everything before replying; a rejected push: `git fetch`, `git merge` (never rebase), push.
    At ~25 tool calls, commit (`WIP:` if red), push, and reply with what is left under MISSING.
    Final push and other long waits: in the background with a `timeout` of 5400000 ms (a full check takes over 10
-   minutes, the foreground cap), waited for with its notice or `Monitor` (ToolSearch first), never a `sleep`. Wait for the background push with `Monitor` until it ends, never by ending your turn, and reply once, with nothing of yours running, only after `git ls-remote` confirms the push. To stop a process
+   minutes, the foreground cap), waited for with its notice or `Monitor` (ToolSearch first), never a `sleep` or ending your turn; reply once, with nothing of yours running, only after `git ls-remote` confirms the push. To stop a process
    you started, `TaskStop` with its id (load it with ToolSearch); `kill` and `pkill` are denied to subagents.
    Push with its output to a file outside the tree (`git push … > "$(git rev-parse --git-dir)/push.log" 2>&1`); if it
    fails, read the pre-push reason in that file before retrying.
@@ -84,13 +84,12 @@ A read of more than ~200 lines, or a long output, in the main session is a chunk
    Do not: <what belongs to another chunk or needs a user decision>.
    If you change a function or a field, grep every user of it and adjust them, or list them under MISSING.
    A red test is pre-existing only if it fails the same on `origin/{protectedBranch}` (both outputs under EVIDENCE).
-   Your branch is named `agent/<id>-<topic>` (`<id>` = the task id, e.g. `agent/D11-commit-format`); if isolation
-   created another name, rename it first: `git branch -m agent/<id>-<topic>`.
+   Your branch is `agent/<id>-<topic>` (`<id>` = the task id, e.g. `agent/D11-commit-format`); if isolation named it
+   otherwise, rename it first: `git branch -m agent/<id>-<topic>`.
    Applying a document from another repo: each point's literal text and path go to a scratchpad file; reply its path.
    If the bug is a pattern (a wrong check, a missing quote, a case left out), grep its other occurrences, also in the
-   siblings of the files you touch (twin, other language, copy), and fix them too, or list them under MISSING.
-   If you touch processes, paths or permissions, write it for every platform the project supports.
-   Check any expected value the task gives against the code before testing; a mismatch or a user decision stops you and returns as a question (never ask the user yourself). Never merge into {protectedBranch}.
+   siblings of the files you touch (twin, other language, copy), and fix them too, or list them under MISSING. Processes, paths, permissions: for every platform.
+   Check any expected value the task gives against the code before testing; a mismatch or a user decision returns as a question (never ask the user yourself). Never merge into {protectedBranch}.
    Write your reply and commit message in {language}. Reply in at most 15 lines:
    DONE: <per point of the task: whole or partial, and what is left> · COMMIT: <sha> · EVIDENCE: <command and summarised result> · MISSING: … · QUESTIONS: …
    If the chunk cannot be tested, reply NOT_TESTABLE: <reason> + the command that checks it another way, in place of
@@ -101,7 +100,8 @@ A read of more than ~200 lines, or a long output, in the main session is a chunk
    `{check}`, `{log}`, `{protectedBranch}` and `{language}` are filled from the config before sending; `{head}` is
    the main session's `git rev-parse HEAD` when dealing (an `isolation` worktree starts from `worktree.baseRef`, often
    `origin/main`, not from it), and `{scratch}` the session's scratchpad folder (outside the tree). Add a line
-   for each project rule a fresh agent could miss.
+   for each project rule a fresh agent could miss. An `Explore` subagent is asked for at most 350 words and the
+   detail in a scratchpad file.
 3. **Review what returns.** Run `git status -sb` (uncommitted or unpushed work: the subagent is told to commit it, not
    fixed inline), fetch and check the commit (`git fetch`, `git log -1 --stat`) and that the done criterion holds (a
    red called pre-existing counts once you see it fail the same on the protected branch); one whose final commit is
@@ -114,11 +114,10 @@ A read of more than ~200 lines, or a long output, in the main session is a chunk
    branch), not the diff alone. Per-branch reviews miss cross-branch breaks (a script vs. its backend, a doc vs. its code,
    two branches editing one rule). Findings come as `path:line | severity | anchor | problem. fix.` (anchor: a rule, a
    `docs/tasks/<id>.md` criterion, a plan line or a demonstrated failure; none: «Observations», no severity). It also asks
-   it to flag data that expire (versions, prices, quotas, limits of an outside service) written without date and source, and
-   to write its findings to a file outside the tree (scratchpad, or `"$(git rev-parse --git-dir)/review.md"`) as well as
-   replying: a compaction or handover loses them, and fix briefs and minor ones for `log` come from that file. The fixes go
-   back to **the subagent that wrote the chunk** (SendMessage to its id): it still holds the context, and a fresh subagent
-   per round pays the startup and the rediscovery again. After the merge (`merge-branch.sh` removes the worktree) they go to
+   it to flag data that expire (versions, prices, quotas, limits of an outside service) written without date and source.
+   The main session writes the findings to a file outside the tree (scratchpad, or `"$(git rev-parse --git-dir)/review.md"`): fix briefs and minor ones for `log` come from it. The fixes go
+   back to **the subagent that wrote the chunk** (SendMessage to its id): it holds the context, a fresh one pays the startup
+   again; past ~100k of context the writer is not resumed: fixes go to a new writer. After the merge (`merge-branch.sh` removes the worktree) they go to
    a new subagent with the findings file's path. Log what comes back: `FOUND` and `TOOLS` into `log` (or the project's records). `QUESTIONS` go to the user as
    they are, with the answer you recommend.
 4. **Close the wave.** After merging the whole wave, one reviewer subagent compares the merged result with the task
@@ -134,7 +133,8 @@ A read of more than ~200 lines, or a long output, in the main session is a chunk
   passes a short `/code-review` by a reviewer subagent as soon as the chunk returns, before the next chunk starts
   (commit it first, as `WIP:` if needed). The reviewer compares the diff with the contract (step 3); its fixes land
   before moving on. If the whole-branch review follows right away and is decided, the last block skips its own.
-- **`/code-review` is not wrapped in a reviewer subagent:** the command already runs its own agents; run it as is.
+- **One review path (E141):** every `/code-review` runs in one `gw-reviewer`, never wrapped twice (a trivial diff, `review-scope.py
+  --trivial` exits 0, is reviewed in the session); its brief names **base and branch** (`<base>...<branch>`); the reply opens with the range.
 - **Before the PR, only what matters:** fix what is serious or medium, and what the fix itself breaks; log the minor
   findings in the pending file (`pendingFile`, else `log`), not reviewed again in this PR (`/code-review --max-findings
   all` lists them), or every fix brings new findings and the PR never ends. Its fixes are dealt too (next rule); only a

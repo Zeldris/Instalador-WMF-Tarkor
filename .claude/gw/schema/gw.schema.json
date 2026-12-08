@@ -1,5 +1,5 @@
 {
-  "$comment": "galivelop-workflow v0.10.1",
+  "$comment": "galivelop-workflow v0.10.2",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/zeldris/Galivelop-workflow/main/schema/gw.schema.json",
   "title": "Galivelop-workflow project config (.claude/gw.json)",
@@ -1337,12 +1337,13 @@
         "charsPerToken": {"type": "number", "exclusiveMinimum": 0, "default": 3.5},
         "bigWindow": {"type": "integer", "minimum": 1000, "default": 1000000},
         "systemAdvice": {"type": "boolean", "default": true},
+        "remoteSystemAdvice": {"type": "boolean", "default": false, "description": "E154: in a cloud session (CLAUDE_CODE_REMOTE=true) the connectors cannot be disabled, so the advice to disable them is not given; true gives it anyway."},
         "nearRatio": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.8},
         "warnedMax": {"type": "integer", "minimum": 1, "default": 32},
         "clearAfterTask": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.25},
         "gitTimeout": {"type": "integer", "minimum": 1, "maximum": 600, "default": 10, "description": "E30: seconds each git call of context_guard.py may take."}
       },
-      "default": {"cutoff": 0, "window": 200000, "autocompactShare": 0.8, "warn": 25, "alarm": 50, "charsPerToken": 3.5, "bigWindow": 1000000, "systemAdvice": true, "nearRatio": 0.8, "warnedMax": 32, "clearAfterTask": 0.25, "gitTimeout": 10},
+      "default": {"cutoff": 0, "window": 200000, "autocompactShare": 0.8, "warn": 25, "alarm": 50, "charsPerToken": 3.5, "bigWindow": 1000000, "systemAdvice": true, "remoteSystemAdvice": false, "nearRatio": 0.8, "warnedMax": 32, "clearAfterTask": 0.25, "gitTimeout": 10},
       "description": "Startup-context guard (B21): recover.py --state compares the first turn after a /clear or a compaction with the compaction cutoff (cutoff tokens, or 0 = window x autocompactShare) and warns above warn percent and alarms above alarm percent; a second startup over alarm after a compaction is a loop. systemAdvice: when a big startup (over warn) weighs most in the system (prompt, tools, MCP), the loop alarm and the compaction-budget warning ask to disable unused connectors instead of /clear (D122). nearRatio (B31): when the task's compaction budget is already spent and the current context reaches this fraction of the cutoff, the Stop hook (before-stop.py) blocks once per stretch telling the agent to close the step before the next compaction; only with a known window (cutoff or window written in the project's contextGuard, or a [1m] model id); 0 = off. warnedMax (B31): sessions (transcripts) whose warned stretch that once-per-stretch marker (<git dir>/gw-context-warn) remembers; the oldest is dropped first. clearAfterTask (E66): when a roadmap row turned done in a commit of the current stretch and the conversation the stretch added since its startup (what a /clear drops) reaches this fraction of the cutoff, recover.py --state says so and the Stop hook blocks once per closed task (<git dir>/gw-clear-warn) asking for /clear before the next task; 0 = off."
     },
     "metrics": {
@@ -1633,14 +1634,14 @@
     "wholeReadPaths": {
       "type": "array",
       "items": {"type": "string", "minLength": 1},
-      "default": [],
+      "default": [".claude/gw.json"],
       "description": "Repo-relative files or folders (a folder ends with /) the whole-read warning watches besides the log, logArchive and recordsDir."
     },
     "readPointers": {
       "type": "object",
       "propertyNames": {"minLength": 1, "pattern": "^(?![/~])(?!(.*/)?\\.\\.(/|$))", "errorMessage": "must be a repo-relative path (no leading / or ~, no .. segment); write it from the repo root, e.g. docs/plan.md"},
       "additionalProperties": {"type": "string", "minLength": 1},
-      "default": {},
+      "default": {"docs/handoff.md": "python3 .claude/gw/scripts/recover.py --state"},
       "description": "{\"<repo-relative file, or folder ending with />\": \"<command>\"}: files the whole-read warning watches (Read and Bash) and the command its note gives instead of reading them whole; it wins over the note for the log or a record."
     },
     "wholeReadDenyPaths": {
@@ -1752,6 +1753,18 @@
       },
       "default": {"careful": true, "questions": false, "carefulExempt": ["/tmp/", "/var/tmp/", "$TMPDIR/", "${TMPDIR}/"], "carefulWorktrees": [".claude/worktrees/"]},
       "description": "Modes of the workflow's hooks (C8, C6). questions (default false): true = restrictive mode, false = guide mode of the questions guard questions-guard.py (C4, C5), a PreToolUse hook on Edit/Write/MultiEdit/NotebookEdit: when the current task (branch agent/<id>-..., else the mark gw/current-task of task.py current) has open questions and the edited file is code, restrictive mode denies the edit and guide mode warns once per set of open questions; documentation and content files are always allowed. Switch with mode.py (skill gw-mode). careful (default true): careful.py, a PreToolUse hook on Bash, asks the user before a destructive command (rm -r, git push --force, git reset --hard, git branch -D, git push --delete, git clean -f, git checkout -- . and git restore .); false = it does nothing. carefulExempt: path prefixes; an rm -r whose every target starts with one (and has no '..') is not asked about; the list replaces the default one ($TMPDIR/ and ${TMPDIR}/ only count while TMPDIR is set and not empty). carefulWorktrees: folders (relative to the main repository's root) whose linked git worktrees are disposable: there git reset --hard, git clean -f, git checkout|restore . and checkout/switch -f are not asked about (not after a cd or with GIT_DIR set); an empty list = no exemption."
+    },
+    "gvsd": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean", "default": false},
+        "timeoutSeconds": {"type": "integer", "minimum": 1, "maximum": 60, "default": 15},
+        "installRef": {"type": "string", "minLength": 1, "default": "version/0.1.0"},
+        "fieldMaxChars": {"type": "integer", "minimum": 20, "maximum": 2000, "default": 200}
+      },
+      "default": {"enabled": false, "timeoutSeconds": 15, "installRef": "version/0.1.0", "fieldMaxChars": 200},
+      "description": "Optional integration with GVSDealer (E166), off by default: without the key, or with enabled false, nothing changes. enabled true: session-start.sh runs `gvsd inbox --ack --json` (limit timeoutSeconds, default 15, at most 60, for the whole call) and prints one line per Inbox item (short, channel, origin, title, status; control characters removed and each field cut at fieldMaxChars, default 200, because the text comes from outside); without `gvsd` on the PATH it prints the install hint pip install \"git+https://github.com/Zeldris/galivelop-shared-dealer@<installRef>\" (installRef default version/0.1.0: the branch named in P-xva4sd, 2026-12-06; switch to a release tag as soon as galivelop-shared-dealer publishes one); an error, no network or the limit is a one-line warning with the error code. It never blocks the start. gw-init and gw-update then run `gvsd.py skills-install` (gvsd skills install --json: gvsd-send and gvsd-inbox into .claude/skills/, idempotent; a conflict is reported and the run goes on)."
     },
     "taskRecord": {
       "type": "object",

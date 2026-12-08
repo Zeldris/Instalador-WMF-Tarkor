@@ -4,7 +4,7 @@ description: Plan a huge chunk of work (more than one agent session can hold) as
 disable-model-invocation: true
 license: MIT (see LICENSE-mattpocock-skills)
 metadata:
-  version: "0.10.1"
+  version: "0.10.2"
   source: "mattpocock/skills@5beb35b"
 ---
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# galivelop-workflow v0.10.1
+# galivelop-workflow v0.10.2
 """Per-person and per-role profiles (E4, Q-25 to Q-30): who works with which profile, kept in .claude/gw.json.
 
   python3 profile.py list                       # profiles on disk, roles -> profile, people per role/profile
