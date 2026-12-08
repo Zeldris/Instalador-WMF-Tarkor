@@ -14,7 +14,7 @@ cada commit.**
 | **Ramas de trabajo** | Cada sesión, su rama con su fila «Tarea en curso» (`QA-136` de Tarkor): `claude/installer-docs-review-09e7vs` (rehecha desde `main` el 2026-10-26). Las skills, ganchos y `settings.json` de `.claude/` van versionados con `git add` normal; a `main` se pasa **por la rama de versión**: rama de trabajo → PR → `version/<x.y>` → PR → `main` (decisión de la usuaria, 2026-12-08; `AGENTS.md`). |
 | **Último commit en `main`** | Fusión del PR #16 (2026-11-12, `5d3fcf3`): `INS-44`, `INS-45` e `INS-57` (borrar datos al desinstalar en Windows y Linux, hoja de estilos), con la confirmación de la usuaria y el CI de GitHub en verde. |
 | **Hito** | Fase 0 del [plan](../05-plan-de-trabajo.md): faltan `INS-7` y `INS-8` (necesitan la Steam Deck o un Windows). La fase 2 (SQLite) no está en el juego: su PR #1 se cerró sin fusionar y se rehace en `INS-60`. |
-| **Tarea en curso · `claude/installer-docs-review-09e7vs`** | FLU-20: nuevo camino a main (rama de trabajo → PR → version/<x.y> → PR → main) apuntado en AGENTS.md; falta que la usuaria confirme el nombre version/<x.y> y crear la rama de la versión en curso. |
+| **Tarea en curso · `claude/installer-docs-review-09e7vs`** | FLU-20 hecho: camino rama de trabajo → PR → version/<x.y> → PR → main (nombre confirmado por la usuaria); creada version/0.4 desde main (1867c74). Esta rama vuelve por PR a version/0.4. |
 | **Tarea en curso · `claude/gw-update-0.8.0`** | Al fusionarse, rama terminada: no queda nada pendiente en ella. |
 | **Tarea en curso · `claude/flu-13-ledger-ci`** | Rama abandonada sin fusionar: `FLU-13` la cerró `FLU-15` (v0.8.2 del flujo). |
 | **Tarea en curso · `claude/gw-update-0.8.1`** | Al fusionarse, rama terminada: no queda nada pendiente en ella. |
