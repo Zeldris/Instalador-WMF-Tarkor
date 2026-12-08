@@ -85,6 +85,11 @@ Cada sesión puede correr en un contenedor temporal: **lo que no está subido no
 
 ## Ramas y `main`
 
+- **Camino a `main` (desde 2026-12-08, decisión de la usuaria): rama de trabajo → PR → rama de versión → PR → `main`.**
+  La rama de versión, `version/<x.y>` (la versión del [plan](docs/05-plan-de-trabajo.md)), sale de `main`; cada rama de
+  trabajo sale de ella y vuelve por PR con el CI en verde y la revisión de su bloque (fase 1 de abajo). Las tres fases de
+  «Antes de ir a `main`» y la marca de revisión van en el PR de la versión a `main`. Una rama de trabajo nunca abre PR
+  contra `main`.
 - Se trabaja en la rama que indique la bitácora (o la que asigne la sesión, que se apunta en la bitácora nada más empezar).
 - **Cada sesión, su propia rama**: dos sesiones a la vez nunca suben a la misma rama. Si la rama de la bitácora ya la usa otra
   sesión, crea `claude/<tema>` desde ella y escribe solo en tu parte de la bitácora. Lo tuyo vuelve por `git merge` antes de ir
