@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# galivelop-workflow v0.10.1
+# galivelop-workflow v0.10.2
 """The test files a change calls for, from `testMap` in .claude/gw.json (E21).
 
   python3 tests-for.py FILE [...]          # the test files, one per line (repo-relative, sorted, no repeats)
@@ -255,7 +255,7 @@ def run_parallel(root, cfg, tests, pythonpath=None):
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         try:
             for unit, code, _secs, ran, output in pool.map(lambda u: run_unit(root, u, limit, tr.RAN), units):
-                ran_total += ran
+                ran_total += tr.counted(unit, code, ran, output)
                 if code is None:
                     failed.append(f"{tr.unit_name(unit)} timed out")
                     print(f"---- {tr.unit_name(unit)} (stopped: not ended within {limit}s, testUnitTimeout)\n"

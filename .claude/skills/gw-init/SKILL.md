@@ -5,7 +5,7 @@ disable-model-invocation: true
 license: MIT
 compatibility: Claude Code or any Agent Skills agent; git, bash and python3 3.8+; the Galivelop-workflow repo cloned or added to the session
 metadata:
-  version: "0.10.1"
+  version: "0.10.2"
   source: "Galivelop workshop"
 ---
 
@@ -100,7 +100,11 @@ Done when every fact has an answer the user confirmed.
    project's own part in `.claude/gw/<skill>.md` (guide, "Migrating from an earlier copy").
    The run also carries the user's personal notes from `~/.claude/gw/notas/` (if any) to `.claude/gw/`; a project
    copy that differs is left as is and reported (`diff <source> <target>`); `--no-personal-notes` skips them.
-5. Fill the `_(…)_` gaps of the log with branch, phase and a concrete next step.
+5. GVSDealer (optional, E166): when `python3 .claude/gw/scripts/config.py get gvsd.enabled` prints `true`, run
+   `python3 .claude/gw/scripts/gvsd.py skills-install` (it runs `gvsd skills install --json`: `gvsd-send` and
+   `gvsd-inbox` go to `.claude/skills/`, idempotent). Without `gvsd` it prints the install hint; a `conflict` is
+   a one-line warning (a skill folder not written by gvsd is left untouched): tell the user and go on. Off by default.
+6. Fill the `_(…)_` gaps of the log with branch, phase and a concrete next step.
 
 Done when no `*.gw-new` is left and the log has a next-step line.
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# galivelop-workflow v0.10.1
+# galivelop-workflow v0.10.2
 # After /code-review of the diff against the protected branch, with its fixes pushed: records HEAD's sha in the
 # config's `reviewMark` and commits it ("Revisado: <sha>" / "Reviewed: <sha>" by `languages.docs.primary`). The mark travels with
 # the repo, so other accounts and scheduled tasks see it; .githooks/pre-push and the PR hook accept code up to it.
@@ -59,7 +59,22 @@ branch="$(git rev-parse --abbrev-ref HEAD)"
 if [ "$branch" = "HEAD" ]; then
   echo "reviewed: detached HEAD; switch to your working branch first: git switch <branch>" >&2; exit 1
 fi
-if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+# E150: a tree whose only change is a file hooks write on their own (checkCacheIgnore: the token ledger) is clean here.
+ignore_list="$(python3 "$config" --root "$root" get checkCacheIgnore 2>/dev/null)" || ignore_list=""
+dirty=""
+while IFS= read -r changed; do
+  [ -n "$changed" ] || continue
+  case "
+$ignore_list
+" in *"
+$changed
+"*) continue ;; esac
+  dirty="$dirty$changed
+"
+done <<EOF2
+$(git update-index -q --refresh 2>/dev/null; git diff-index --name-only HEAD -- 2>/dev/null)
+EOF2
+if [ -n "$dirty" ]; then
   git status --short --untracked-files=no >&2
   echo "reviewed: the tree has uncommitted changes to tracked files; commit and push them, review again, then: git add -u && git commit && git push" >&2
   exit 1

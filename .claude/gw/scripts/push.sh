@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# galivelop-workflow v0.10.1
+# galivelop-workflow v0.10.2
 # Pushes a branch with retries and says "pushed" only when the remote really has the commit (D94).
 #   bash push.sh [--wip] [<branch>]     (default: the current branch)
 #  - E84 `--wip`: pushes a branch whose head commit subject starts with `WIP:` without waiting for the check (the
@@ -13,10 +13,12 @@
 #  - Success = `git ls-remote origin refs/heads/<branch>` equals the local commit of the branch (HEAD when it is the
 #    current one). Exit 0 only then, also when the push exited non-zero but the remote already has it; a push that
 #    said OK with a different remote is a failure.
-#  - Each `git ls-remote` is limited to `pushLsRemoteTimeout` seconds (default 30; 0 = no limit): a hung network counts
+#  - Each `git ls-remote` (and the `git fetch` that brings the remote commit to compare, skipped when it is already here) is limited to `pushLsRemoteTimeout` seconds (default 30; 0 = no limit): a hung network counts
 #    as "cannot read origin" instead of blocking for ever (no `timeout` binary needed: macOS lacks it). It runs in its
 #    own process group (`set -m`), and a timeout, Ctrl-C, TERM or the exit kill that whole group: git and the transport
 #    under it (git-remote-https, ssh), so no hung helper is left behind.
+#  - P15: origin already at a descendant of the commit (`git merge-base --is-ancestor`: another session got ahead) also
+#    counts as pushed (it says "already has"); a diverged remote still fails. The `push: ok` line is printed last.
 #  - E117 `pushShowCi` (default true): after a successful push, prints the CI state of the commit origin had before it
 #    (`ci-status.py --sha`), so a red does not pass several pushes unseen. It only informs: the exit code is not changed.
 #  - Exit 0 pushed; 1 push failed; 2 usage or a missing datum (no branch, detached HEAD without argument, no origin,
@@ -85,11 +87,13 @@ timed_out=0
 # `git ls-remote` limited to $lstimeout seconds: run it in the background and poll (bash 3.2, no `timeout` binary).
 # `set -m` gives the job its own process group, so a timeout or an interrupt kills git and its transport together; it
 # also keeps the terminal's Ctrl-C from reaching the job, which is why the INT/TERM/EXIT traps stop it.
-limited_ls_remote() {
-  local ticks=0 max=$((lstimeout * 10)) start=$SECONDS rc
+# E147: the same limit runs the `git fetch` of remote_state: limited_run <stdout file> <command...>.
+limited_run() {
+  local dest="$1" ticks=0 max=$((lstimeout * 10)) start=$SECONDS rc
+  shift
   timed_out=0
   set -m
-  git ls-remote origin "refs/heads/$branch" >"$lsout" 2>/dev/null </dev/null &
+  "$@" >"$dest" 2>/dev/null </dev/null &
   ls_pid=$!
   set +m
   while kill -0 "$ls_pid" 2>/dev/null; do
@@ -107,6 +111,7 @@ limited_ls_remote() {
   ls_pid=""
   return "$rc"
 }
+limited_ls_remote() { limited_run "$lsout" git ls-remote origin "refs/heads/$branch"; }
 remote_got=""
 # remote_got = the sha of the branch on origin (empty when absent); non-zero when ls-remote fails or times out
 read_remote() {
@@ -114,10 +119,17 @@ read_remote() {
   limited_ls_remote || return 1
   remote_got="$(awk 'NR==1 {print $1}' "$lsout")"
 }
-# 0 = origin has the commit, 1 = it answered with something else, 2 = it could not be read
+# 0 = origin has the commit, 1 = it answered with something else, 2 = it could not be read,
+# 3 = origin is already a descendant of the commit (another session got ahead; P15)
 remote_state() {
   read_remote || return 2
   [ "$remote_got" = "$want" ] && return 0
+  if [ -n "$remote_got" ]; then
+    # The remote commit has to be here to compare: a failed fetch or an unknown commit counts as "something else".
+    # Not needed when it is here already; otherwise limited like ls-remote (a half-open connection must not hang it).
+    git cat-file -e "$remote_got^{commit}" 2>/dev/null || limited_run /dev/null git fetch -q origin "$branch"
+    git merge-base --is-ancestor "$want" "$remote_got" 2>/dev/null && return 3
+  fi
   return 1
 }
 unreadable_note() {
@@ -155,12 +167,11 @@ while :; do
     unreadable_note
     [ "$state" -ne 2 ] || die "git push said OK but origin cannot be read to confirm it; check the network and the remote: git ls-remote origin refs/heads/$branch" 1
   fi
-  if [ "$state" -eq 0 ]; then
+  if [ "$state" -eq 0 ] || [ "$state" -eq 3 ]; then
     if [ "$code" -ne 0 ]; then  # the push failed late but the remote has it: leave what -u would have left
       git fetch -q origin "$branch" >/dev/null 2>&1 && git branch -q --set-upstream-to="origin/$branch" "$branch" >/dev/null 2>&1 ||
         echo "push: warning: could not update origin/$branch or its upstream; run: git fetch origin $branch && git branch --set-upstream-to=origin/$branch $branch" >&2
     fi
-    echo "push: ok: origin/$branch is at $want"
     if [ "$show_ci" = "true" ] && [ -n "$prev" ] && [ "$prev" != "$want" ] && [ -f "$here/ci-status.py" ]; then
       # Informs only (E117): whatever it answers, the exit code stays 0 (limited to pushLsRemoteTimeout seconds,
       # as ciStatusTimeout defaults to 0 = no limit on its HTTP calls).
@@ -174,6 +185,12 @@ try:
 except subprocess.TimeoutExpired:
     print("ci-status.py took over %ss and was stopped (pushLsRemoteTimeout in .claude/gw.json; 0 = no limit); read it later: python3 %s --sha %s" % (t, sys.argv[2], sys.argv[-1]))
 ' "$lstimeout" "$here/ci-status.py" --root "$root" --sha "$prev" 2>&1 | sed 's/^/push:   /' || true
+    fi
+    # The last line, after the CI state, so it is what the reader (or a tail) sees.
+    if [ "$state" -eq 3 ]; then
+      echo "push: ok: origin/$branch already has $want (it is at $remote_got)"
+    else
+      echo "push: ok: origin/$branch is at $want"
     fi
     exit 0
   fi

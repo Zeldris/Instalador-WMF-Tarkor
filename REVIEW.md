@@ -1,4 +1,4 @@
-<!-- galivelop-workflow v0.10.1 -->
+<!-- galivelop-workflow v0.10.2 -->
 # Guía de revisión
 
 Lo que el revisor (`/code-review`) comprueba en cada diff del instalador, además de los fallos de

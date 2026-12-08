@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-# galivelop-workflow v0.10.1
+# galivelop-workflow v0.10.2
 """Frozen scope (C13, `scopeGuard`): a change of requirements is another task.
 
   scope-guard.py                     PreToolUse hook on Edit, Write, MultiEdit and NotebookEdit (event JSON on stdin)
-  scope-guard.py --staged [--root P] the pre-commit backup: the staged files (outside Claude Code too)
+  scope-guard.py --staged [--root P] [--message F]
+                                     the git backup: the staged files (outside Claude Code too); the commit-msg hook
+                                     calls it with the message (E126), so `Refs:` counts
 
 Which project, file and task: the same as questions-guard.py (it reuses its helpers): the edited file (symlinks
 resolved, a relative path against the event's `cwd`, backslashes as `/`) belongs to the project when its worktree shares
@@ -25,6 +27,12 @@ file must be named in `## Files` (task.py files_of/in_files: exact path, a folde
 Not deviations (B44): a file `apply.py --vendored` gives as an unchanged copy of the workflow (review-scope.py's
 caller; needs the workflow repo, `$GW_WORKFLOW`), and a change that only touches the stamped version (stamp.py: the
 `galivelop-workflow vX.Y.Z` header, `version:`), so a version stamp commit is quiet without a record of its own.
+With `--message <file>` (a commit message), the `## Files` of every id of its `Refs:` trailers count too (their staged
+records; an id without record or Files adds nothing), and a growth of any of those records needs its Change log; only
+what no record names is reported. A message that cannot be read leaves the current task's scope alone, and says so.
+The once-only warnings for a gw.json that cannot be read and for a hanging git are forgotten as soon as that works
+again. In warn mode an edit that questions-guard.py is going to deny (restrictive, open questions) is neither logged nor
+marked as warned.
 The two ways on: add the file to `## Files` and explain it in the record's `## Change log`; or, if it is a new
 requirement, open a new task linked from this one: task.py new <newid> --related <id>.
 
@@ -39,6 +47,7 @@ writing it there), or a failure of its own (git hanging); skipped while closing 
 """
 import importlib.util
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -135,9 +144,38 @@ def warn_once(top, key):
         qg.WARNED = saved
 
 
+def mark_path(top):
+    """The warned-once mark of the worktree `top`, found without a git call (it runs on every edit): `.git` is the git
+    dir or, in a linked worktree, a file naming it. None when it cannot tell."""
+    dot = Path(top) / ".git"
+    if dot.is_dir():
+        return dot / WARNED
+    try:
+        text = dot.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    return Path(top) / text[len("gitdir:"):].strip() / WARNED if text.startswith("gitdir:") else None
+
+
+def forget(top, key):
+    """Drop the once-only `key` after its cause is gone, so that the next breakage is said again (C13 n.7)."""
+    mark = mark_path(top)
+    try:
+        if not (mark and mark.is_file()) or key not in mark.read_text(encoding="utf-8").splitlines():
+            return
+        # Read again right before writing, and replace the file whole: a key that warn_once (another subagent in this
+        # worktree) appended after the first read stays, and a reader never sees a half-written mark.
+        seen = mark.read_text(encoding="utf-8").splitlines()
+        tmp = mark.with_name(f"{mark.name}.{os.getpid()}.tmp")
+        tmp.write_text("".join(line + "\n" for line in seen if line != key), encoding="utf-8")
+        os.replace(str(tmp), str(mark))
+    except (OSError, UnicodeDecodeError):
+        pass  # the worst case is the warning staying silent, as before
+
+
 def vendored_lookup(top):
     """B44: (files, why): the files the project holds as unchanged copies of the workflow (`apply.py --vendored`, through
-    review-scope.py), written by `apply.py` and not by the task. Only the pre-commit uses it: before an edit a copy is
+    review-scope.py), written by `apply.py` and not by the task. Only --staged (the commit-msg hook) uses it: before an edit a copy is
     always unchanged, so the hook cannot tell it from a file the task is about to change. Empty when the workflow repo or
     the answer is not available (a timeout included): then they count as before (the safe side). WHY (D150) is the
     one-line notice naming the fix (`workflowClone` when no clone was found, the by-hand command when apply failed), else None."""
@@ -193,6 +231,7 @@ def stamp_only_edit(event, rel=None):
     return True
 
 
+HOOK = ["pre-commit"]  # --staged: the git hook it speaks for (commit-msg when given --message)
 STATE = {}  # the edited file's worktree, for the crash handler
 
 
@@ -214,6 +253,7 @@ def hook():
             qg.emit({"additionalContext": f"{NAME}: .claude/gw.json cannot be read ({broken}), so the task's scope is not "
                                           f"checked; fix it: python3 {os.path.join(HERE, 'config.py')} validate"})
         return 0
+    forget(top, "broken-config")
     mode = mode_of(cfg)
     if mode == "off":
         return 0
@@ -226,6 +266,7 @@ def hook():
         elif warn_once(top, "git-stuck"):
             qg.emit({"additionalContext": why})
         return 0
+    forget(top, "git-stuck")
     if not task_id:
         return 0
     base, record, patterns, ids = scope_of(top, cfg, task_id)
@@ -238,6 +279,12 @@ def hook():
         qg.emit({"permissionDecision": "deny", "permissionDecisionReason":
                  f"{NAME} (block mode): `{rel}` is outside the scope of task {task_id} (`## Files` of {record}); {way}."})
         return 0
+    try:
+        denied = qg.would_deny(top, rel, path, cfg, task_id)
+    except Exception:  # noqa: BLE001 (it cannot tell: the edit may happen, so it is recorded and warned, warn mode's side)
+        denied = False
+    if denied:
+        return 0  # the edit will not happen: no deviation yet, and the once-only warning is kept for when it does
     task.log_deviation(top, task_id, rel, "warn")
     if warn_once(top, f"{task_id}: {rel}"):
         qg.emit({"additionalContext": f"{NAME}: `{rel}` is outside the scope of task {task_id} (`## Files` of {record}); "
@@ -264,8 +311,23 @@ def unlogged(top, record, cfg):
     return [f for f in after if f not in before and f.rstrip("/") not in added_log]
 
 
-def staged(root_arg):
-    """The pre-commit backup: staged files outside Files. Exit 1 only in block mode."""
+def refs_of(top, cfg, msgfile):
+    """The ids of the `Refs:` trailers of the message in `msgfile`, read as commit-message.py reads them; only those with
+    the shape of `taskId` (they become paths)."""
+    spec = importlib.util.spec_from_file_location("commit_message", os.path.join(HERE, "commit-message.py"))
+    cm = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cm)
+    import handoff
+    text = Path(msgfile).read_text(encoding="utf-8", errors="replace")
+    found = cm.trailers(top, cm.clean_message(top, text), msgfile)
+    given = [t for key, value in found if key.lower() == "refs" for t in re.split(r"[,\s]+", value) if t]
+    shape = handoff.task_id_pattern(cfg)
+    return list(dict.fromkeys(t for t in given if re.fullmatch(shape, t)))
+
+
+def staged(root_arg, msgfile=None):
+    """The git backup (commit-msg, with the message): staged files outside Files. Exit 1 only in block mode."""
+    HOOK[0] = "commit-msg" if msgfile else "pre-commit"  # the hook that calls it, to start each line with
     top = Path(root_arg) if root_arg else config.git_toplevel(os.getcwd())
     if top is None:
         print(f"{NAME}: not inside a git work tree; run it in the project: python3 {__file__} --staged", file=sys.stderr)
@@ -279,20 +341,20 @@ def staged(root_arg):
     if mode == "off":
         return 0
     try:
-        return staged_check(top, cfg, mode)
+        return staged_check(top, cfg, mode, msgfile)
     except task.GitStuck as exc:
         why = f"git did not answer ({exc}), so the task's scope is not checked; check the repository (git status, a " \
               f"stale .git/index.lock) and commit again"
     except Exception as exc:  # noqa: BLE001 (warn mode never blocks a commit on the guard's own failure)
         why = f"it failed ({type(exc).__name__}: {exc}); check it: python3 {os.path.join(HERE, 'scope-guard.py')} --staged"
     if mode == "block":
-        print(f"pre-commit: {NAME} (block mode): {why}", file=sys.stderr)
+        print(f"{HOOK[0]}: {NAME} (block mode): {why}", file=sys.stderr)
         return 1
-    print(f"pre-commit: {NAME}: WARNING: {why}", file=sys.stderr)
+    print(f"{HOOK[0]}: {NAME}: WARNING: {why}", file=sys.stderr)
     return 0
 
 
-def staged_check(top, cfg, mode):
+def staged_check(top, cfg, mode, msgfile=None):
     for head in IN_PROGRESS:  # the other side's files are not this task's
         out = qg.git(top, "rev-parse", "--git-path", head)
         if out and (Path(top) / out).exists():
@@ -303,6 +365,25 @@ def staged_check(top, cfg, mode):
     base, record, patterns, ids = scope_of(top, cfg, task_id, staged=True)
     if patterns is None:
         return 0
+    records, others = [record], []
+    if msgfile:  # P2: the `## Files` of every id in `Refs:` count too
+        try:
+            refs = refs_of(top, cfg, msgfile)
+        except Exception as exc:  # noqa: BLE001 (without them only the current task's scope counts: the stricter side)
+            refs = []
+            print(f"{NAME}: the `Refs:` of {msgfile} cannot be read ({exc}), so only task {task_id} counts; check the "
+                  f"message file and commit again", file=sys.stderr)
+        for ref in refs:
+            if ref == task_id:
+                continue
+            _, other, more, more_ids = scope_of(top, cfg, ref, staged=True)
+            if more is None:
+                continue
+            others.append(ref)
+            records.append(other)
+            patterns = patterns + more
+            ids = ids + more_ids
+    whose = f"task {task_id}" + (f" and of {', '.join(others)} (`Refs:`)" if others else "")
     # The hook's own environment (GIT_INDEX_FILE of `git commit -a` or `git commit <paths>`) says what is staged.
     r = subprocess.run(["git", "diff", "--cached", "--name-only", "--no-renames", "-z"], cwd=str(top),
                        capture_output=True, text=True, stdin=subprocess.DEVNULL)
@@ -316,35 +397,43 @@ def staged_check(top, cfg, mode):
         outside = [p for p in outside if p not in vendored and not (guard["skipStamps"] and stamp_only_staged(top, p))]
         if outside and why:  # D150: say that the copies of the workflow were not skipped, and how to fix it
             print(f"{NAME}: {why}", file=sys.stderr)
-    grown = unlogged(top, record, cfg) if record in names else []
+    grown = [(r_, f) for r_ in records if r_ in names for f in unlogged(top, r_, cfg)]
     if not outside and not grown:
         return 0
     lines = []
     if outside:
         listed = "\n".join(f"  {p}" for p in outside)
-        lines.append(f"these staged files are outside the scope of task {task_id} (`## Files` of {record}):\n{listed}\n"
-                     f"pre-commit: {how_on(task_id, record, outside[0], task_cmd(top))}")
-    if grown:
-        listed = "\n".join(f"  {p}" for p in grown)
-        lines.append(f"{record} adds to `## Files` without naming them in its `## Change log`:\n{listed}\n"
-                     f"pre-commit: write why in `## Change log` (one line naming `{grown[0]}`), then: git add {record}")
+        lines.append(f"these staged files are outside the scope of {whose} (`## Files` of {', '.join(records)}):\n{listed}\n"
+                     f"{HOOK[0]}: {how_on(task_id, record, outside[0], task_cmd(top))}")
+    for grew in dict.fromkeys(r_ for r_, _ in grown):
+        paths = [f for r_, f in grown if r_ == grew]
+        listed = "\n".join(f"  {p}" for p in paths)
+        lines.append(f"{grew} adds to `## Files` without naming them in its `## Change log`:\n{listed}\n"
+                     f"{HOOK[0]}: write why in `## Change log` (one line naming `{paths[0]}`), then: git add {grew}")
     if mode == "block":
-        text = "\npre-commit: ".join(lines)
-        print(f"pre-commit: {NAME} (block mode): {text}" + (f"\npre-commit: or unstage them: git restore --staged -- "
+        text = f"\n{HOOK[0]}: ".join(lines)
+        print(f"{HOOK[0]}: {NAME} (block mode): {text}" + (f"\n{HOOK[0]}: or unstage them: git restore --staged -- "
               f"'{outside[0]}'" if outside else ""), file=sys.stderr)
         return 1
     for p in outside:
         task.log_deviation(top, task_id, p, "commit-warn")
-    for p in grown:
-        task.log_deviation(top, task_id, p, "files-unlogged")
-    print(f"pre-commit: {NAME}: WARNING: " + "\npre-commit: ".join(lines), file=sys.stderr)
+    for grew, p in grown:
+        task.log_deviation(top, Path(grew).stem, p, "files-unlogged")
+    print(f"{HOOK[0]}: {NAME}: WARNING: " + f"\n{HOOK[0]}: ".join(lines), file=sys.stderr)
     return 0
 
 
 def main(argv):
     if argv[:1] == ["--staged"]:
-        root = argv[2] if argv[1:2] == ["--root"] and len(argv) > 2 else None
-        return staged(root)
+        rest, opts = argv[1:], {}
+        while rest:
+            if rest[0] not in ("--root", "--message") or len(rest) < 2:
+                print(f"{NAME}: unknown or incomplete argument `{rest[0]}`; use: python3 {os.path.join(HERE, 'scope-guard.py')} "
+                      f"--staged [--root <path>] [--message <file>]", file=sys.stderr)
+                return 1
+            opts[rest[0]], rest = rest[1], rest[2:]
+        msgfile = os.path.abspath(opts["--message"]) if "--message" in opts else None
+        return staged(opts.get("--root"), msgfile)
     return hook()
 
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# galivelop-workflow v0.10.1
+# galivelop-workflow v0.10.2
 """The only reader of a project's .claude/gw.json (one fact, one place).
 
 Validates the config against schema/gw.schema.json (a stdlib validator for the subset the schema uses) and fills the
@@ -841,7 +841,7 @@ def doctor_test_dirs_ignore(config):
 
 def context_guard(config):
     """The `contextGuard` key as a dict (cutoff, window, autocompactShare, warn, alarm,
-    charsPerToken, bigWindow, systemAdvice, nearRatio, warnedMax, clearAfterTask)."""
+    charsPerToken, bigWindow, systemAdvice, remoteSystemAdvice, nearRatio, warnedMax, clearAfterTask)."""
     return _section(config, "contextGuard")
 
 
@@ -854,6 +854,11 @@ def questions(config):
     """The `questions` key as a dict (path, isCodeTimeout) (C1, E30): the questions file and the seconds the git/is-code.sh
     calls of questions-guard.py may take."""
     return _section(config, "questions")
+
+
+def gvsd(config):
+    """The `gvsd` key as a dict (enabled, timeoutSeconds, installRef, fieldMaxChars) (E166): the optional GVSDealer integration, off by default."""
+    return _section(config, "gvsd")
 
 
 def modes(config):
@@ -2108,7 +2113,7 @@ def main(argv=None):
     value = dict(config, metrics=metrics(config), models=models(config), measure=measure(config), mediaContent=media_content(config),
                  selector=_section(config, "selector"),
                  recover=recover(config), handoff=handoff(config), harvest=harvest(config),
-                 contextGuard=context_guard(config), modes=modes(config),
+                 contextGuard=context_guard(config), modes=modes(config), gvsd=gvsd(config),
                  stopSeverity=stop_severity(config), changeSize=change_size(config),
                  retro=retro(config), redWithoutFix=red_without_fix(config), branchPrefixes=branch_prefixes(config),
                  taskRecord=task_record(config), languages=languages(config))  # inner keys fill from the schema too

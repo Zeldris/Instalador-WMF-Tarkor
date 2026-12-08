@@ -9,5 +9,6 @@
 !.claude/agents/gw-worker.md
 !.claude/agents/gw-reviewer.md
 __pycache__/
+.claude/worktrees/
 # galivelop-workflow: private, never committed
 .claude/gw.local.json

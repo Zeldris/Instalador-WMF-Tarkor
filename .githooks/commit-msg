@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# galivelop-workflow v0.10.1
+# galivelop-workflow v0.10.2
 # Git commit-msg hook (copied into projects as .githooks/commit-msg; enable with: git config core.hooksPath .githooks).
 #   - When the commit stages the config's `log` file, runs the workflow's `handoff.py check --date <today>` on the
 #     staged version of it, so a log error (the "Updated" date, a malformed or oversized row) stops the commit
@@ -15,7 +15,12 @@
 #     reverts, cherry-picks and rebases skip format, Refs and Next; see its header).
 #   - Warns, never stops, about a commit above `changeSize.commit` changed lines and an open review block above
 #     `changeSize.block` (scripts/change-size.py, D43); skipped like the log check below.
-#   - Fails closed when the workflow's config.py, change-size.py or (with the log staged) handoff.py is missing.
+#   - C13 (scopeGuard, not off; E126): staged files outside `## Files` of the current task's record (branch
+#     agent/<id>-..., else the mark gw/current-task) and of the records of the ids in the message's `Refs:` are warned
+#     about, or refused in block mode (scope-guard.py --staged --message; outside Claude Code too). Skipped like the
+#     size check, and with no task, no record or no Files section.
+#   - Fails closed when the workflow's config.py, change-size.py, scope-guard.py (or what it reads: questions-guard.py,
+#     task.py) or (with the log staged) handoff.py is missing.
 #   - A `WIP: ` commit passes, with a warning and the reason, when .claude/gw.json is missing or is not JSON (this hook
 #     does not block an emergency handoff; pre-commit then skips protectedPaths, which it cannot read either). It still
 #     rejects an agent signature (as if agentSignatures were false) and skips the log check. Any other commit fails
@@ -134,6 +139,18 @@ for head in MERGE_HEAD REVERT_HEAD CHERRY_PICK_HEAD; do
   [ -e "$(git rev-parse --git-path "$head")" ] && exit 0
 done
 [ "$in_rebase" = false ] || exit 0
+
+# C13/E126: staged files outside `## Files` of the current task and of its `Refs:` (scopeGuard: warn, or refuse in block
+# mode). A missing script is a broken install: fails closed.
+for f in scope-guard.py questions-guard.py task.py; do
+  [ -f "$scripts/$f" ] || { echo "commit-msg: $scripts/$f is missing; reinstall the workflow scripts: /gw-update" >&2; exit 1; }
+done
+# An older pre-commit next to this hook still runs the check, without the message: said, so that it gets updated.
+if [ -x "$hookdir/pre-commit" ] && grep -Fq 'scope-guard.py' "$hookdir/pre-commit" &&
+   ! grep -Fq 'scope-guard commit-msg-aware' "$hookdir/pre-commit"; then
+  echo "commit-msg: WARNING: $hookdir/pre-commit is older than this hook and checks the task scope again, without \`Refs:\` (a file another \`Refs:\` record names is reported there, and logged twice); update the hooks: /gw-update (or merge $hookdir/pre-commit.gw-new into it)" >&2
+fi
+python3 "$scripts/scope-guard.py" --staged --root "$root" --message "$msg" || exit 1
 
 # Commit and block size (D43): warnings only (a rejection with changeSize.severity block). A missing script is a broken install (fails closed); a script that fails
 # says why and the commit goes on, because a size warning never stops a commit.

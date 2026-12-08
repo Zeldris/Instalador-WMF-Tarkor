@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# galivelop-workflow v0.10.1
+# galivelop-workflow v0.10.2
 # Git pre-commit hook (copied into projects as .githooks/pre-commit; enable with: git config core.hooksPath .githooks).
 #   - No secrets in a commit: by file (.env except .env.example/.sample/.template, *.pem, *.key, *.p12, *.pfx, *.jks,
 #     id_rsa and friends, .netrc, and the local private list .claude/gw.local.json) and by added content (well-known
@@ -25,9 +25,11 @@
 #     has changes (metrics.py stage-ledger: metrics.record and metrics.commitLedger on, not ignored, something else
 #     staged, no merge/cherry-pick/revert/rebase in progress, not git commit <paths>/--only). Fails closed without
 #     python3 or metrics.py; an unreadable gw.json warns and skips it.
-#   - C13 (scopeGuard, not off): staged files outside `## Files` of the current task's record (branch agent/<id>-..., else
-#     the mark gw/current-task) are warned about, or refused in block mode (scope-guard.py --staged; outside Claude Code
-#     too). Skipped while closing a merge/cherry-pick/rebase, and with no task, no record or no Files section.
+#   - C13 (scopeGuard): the staged-files scope check runs in commit-msg (E126), which has the message and its `Refs:`.
+#     When the commit-msg next to this hook does not run it (an update that left it as .gw-new: local edits, ownedFiles,
+#     chained to another hook manager) or there is none, this hook runs it without the message (and, unless there is no
+#     commit-msg at all, warns: /gw-update). (Marker read by
+#     commit-msg to tell this hook from an older one: scope-guard commit-msg-aware.)
 #   - D169 (installedCopyWarn, default on): a staged scripts/<file> that differs from its copy .claude/gw/scripts/<file> is
 #     warned about (never refused): the copy is stale, run python3 scripts/apply.py . Not in CI mode.
 #   - With logRows on, while concluding a merge: it does not keep two different tasks under one task id, one from each
@@ -269,8 +271,14 @@ if [ "$ci" = "0" ]; then
   for f in handoff.py config.py scope-guard.py questions-guard.py questions.py task.py; do
     [ -f "$scripts/$f" ] || { echo "pre-commit: $scripts/$f is missing; reinstall the workflow scripts: /gw-update" >&2; exit 1; }
   done
-  # C13: staged files outside `## Files` of the current task's record (scopeGuard: warn, or refuse in block mode).
-  python3 "$scripts/scope-guard.py" --staged --root "$root" || exit 1
+  # E126: the scope check is commit-msg's; an older commit-msg (one that does not pass the message) leaves it here.
+  # shellcheck disable=SC2016  # the pattern is the literal line of the other hook, nothing to expand
+  if ! { [ -x "$hookdir/commit-msg" ] && grep -Fq 'scope-guard.py" --staged --root "$root" --message' "$hookdir/commit-msg"; }; then
+    # without any commit-msg (a project that never installed it) the check simply stays here, as before E126
+    [ ! -e "$hookdir/commit-msg" ] && [ ! -e "$hookdir/commit-msg.gw-new" ] ||
+    echo "pre-commit: WARNING: $hookdir/commit-msg does not run the task scope check with the commit message (an older or kept copy), so this hook runs it without \`Refs:\`; update the hooks: /gw-update (or merge $hookdir/commit-msg.gw-new into it)" >&2
+    python3 "$scripts/scope-guard.py" --staged --root "$root" || exit 1
+  fi
   python3 "$scripts/handoff.py" --root "$root" closed --staged >&2 || exit 1
   python3 "$scripts/handoff.py" --root "$root" own-row --staged >&2 || exit 1
   python3 "$scripts/handoff.py" --root "$root" clash --merging >&2 || exit 1
